@@ -1,0 +1,60 @@
+name: Compilar VideoDesk
+
+on:
+  workflow_dispatch:        # botao "Run workflow" no site
+  push:
+    branches: [main]
+    tags: ["v*"]            # uma tag v1.4.0 tambem publica o instalador
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - name: Baixar o codigo
+        uses: actions/checkout@v7
+
+      - name: Ler a versao do Cargo.toml
+        run: |
+          $v = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version = "([^"]+)"').Groups[1].Value
+          "VERSAO=$v" >> $env:GITHUB_ENV
+          if ($env:GITHUB_REF -like 'refs/tags/v*' -and $env:GITHUB_REF_NAME -ne "v$v") {
+            Write-Error "A tag $env:GITHUB_REF_NAME nao combina com a versao $v do Cargo.toml"
+            exit 1
+          }
+
+      - name: Rodar os testes
+        run: cargo test --release
+
+      - name: Compilar com o compilador da Microsoft
+        run: cargo build --release
+
+      - name: Instalar o NSIS
+        run: choco install nsis -y --no-progress
+
+      - name: Gerar o instalador
+        working-directory: installer
+        run: |
+          & "${env:ProgramFiles(x86)}\NSIS\makensis.exe" "/DVERSION=$env:VERSAO" videodesk.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Mostrar a identificacao (SHA-256) dos arquivos
+        run: Get-FileHash installer\VideoDesk-Setup.exe, target\release\videodesk.exe | Format-List Path, Hash
+
+      - name: Guardar o instalador
+        uses: actions/upload-artifact@v7
+        with:
+          name: VideoDesk-instalador
+          path: installer/VideoDesk-Setup.exe
+          if-no-files-found: error
+
+      - name: Publicar para download e aviso de atualizacao
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # E este arquivo que os programas ja instalados consultam.
+          @("versao=$env:VERSAO", "url=https://github.com/$env:GITHUB_REPOSITORY/releases/latest") | Set-Content -Encoding ascii versao.txt
+          gh release create $env:GITHUB_REF_NAME installer/VideoDesk-Setup.exe versao.txt --title "VideoDesk $env:GITHUB_REF_NAME" --notes "Video animado na area de trabalho do Windows 10 e 11. Criado por Ezequiel Schuster - https://informatica-ezequiel.web.app - Contato: te1cnico@gmail.com"

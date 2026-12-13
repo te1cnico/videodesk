@@ -1,0 +1,914 @@
+//! Janela oculta de controle, icone na bandeja, regras de pausa e laco principal.
+
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use windows::core::{w, GUID, HSTRING, PCWSTR};
+use windows::Win32::Foundation::*;
+use windows::Win32::Media::MediaFoundation::*;
+use windows::Win32::System::Com::*;
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::{RegisterPowerSettingNotification, POWERBROADCAST_SETTING};
+use windows::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
+use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
+use windows::Win32::System::Threading::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+use crate::desktop::{self, Surface};
+use crate::hud::{Action, Model, Tab};
+use crate::logic::{self, Config, Pause};
+use crate::panel;
+use crate::player::{Player, WM_MEDIA_EVENT};
+use crate::system;
+use crate::update::{self, WM_UPDATE_INFO};
+
+static TRAY_OK: AtomicBool = AtomicBool::new(false);
+
+const WM_TRAY: u32 = WM_APP + 1;
+/// Outra janela do programa entrou (1) ou saiu (0) de um laco de mensagens proprio.
+pub const WM_MODAL_LOOP: u32 = WM_APP + 3;
+const WM_SHOW_PANEL: u32 = WM_APP + 5;
+const CONTROL_CLASS: PCWSTR = w!("VideoDeskControl");
+const COPY_OPEN: usize = 0x5644;
+const TIMER_WATCH: usize = 1;
+const TIMER_MODAL: usize = 2;
+/// O temporizador de verificacao dispara duas vezes por segundo.
+const TICKS_PER_MINUTE: u32 = 120;
+
+const ID_PANEL: usize = 9;
+const ID_OPEN: usize = 10;
+const ID_PAUSE: usize = 11;
+const ID_SOUND: usize = 12;
+const ID_NEXT: usize = 13;
+const ID_CONTACT: usize = 14;
+/// Clique no aviso que aparece perto do relogio (WM_USER + 5).
+const NIN_BALLOON_CLICK: u32 = 0x405;
+const TICKS_PER_DAY: u32 = TICKS_PER_MINUTE * 60 * 24;
+const ID_LOG: usize = 21;
+const ID_EXIT: usize = 20;
+
+struct App {
+    window: HWND,
+    config: Config,
+    // A ordem importa: o player e destruido antes da janela.
+    player: Option<Player>,
+    surface: Option<Surface>,
+    generation: u32,
+    user_paused: bool,
+    locked: bool,
+    display_off: bool,
+    playing: bool,
+    reason: Option<Pause>,
+    /// O video precisa ser (re)aberto: Explorer ainda nao pronto ou placa de video reiniciada.
+    pending: bool,
+    taskbar_created: u32,
+    autostart: bool,
+    rotate_ticks: u32,
+    new_version: Option<(String, String)>,
+    update_ticks: u32,
+}
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+    static TIP: RefCell<String> = RefCell::new(String::from("VideoDesk - por Ezequiel Schuster"));
+}
+
+/// Executa `f` no estado global. Ignora chamadas reentrantes (caixas de dialogo abertas).
+fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    APP.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.as_mut().map(f)))
+}
+
+pub fn message_box(text: &str) {
+    unsafe {
+        MessageBoxW(None, &HSTRING::from(text), w!("VideoDesk"), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+    }
+}
+
+impl App {
+    /// Fecha o video e devolve o papel de parede original.
+    fn close_video(&mut self) {
+        self.player = None;
+        self.surface = None;
+        self.playing = false;
+        self.pending = false;
+    }
+
+    fn open_video(&mut self) -> Result<(), String> {
+        self.player = None;
+        self.playing = false;
+        self.pending = false;
+        if self.config.video.is_empty() {
+            self.close_video();
+            return Ok(());
+        }
+        if !std::path::Path::new(&self.config.video).is_file() {
+            self.close_video();
+            return Err(format!("O vídeo não foi encontrado:\n{}", self.config.video));
+        }
+        if !self.surface.as_ref().is_some_and(Surface::alive) {
+            self.surface = None;
+            self.surface = Surface::create();
+        }
+        // Sem Explorer ainda (logo apos o login): o temporizador tenta de novo.
+        let Some(surface) = self.surface.as_ref() else {
+            self.pending = true;
+            return Ok(());
+        };
+        self.generation = self.generation.wrapping_add(1) & 0xFFFF;
+        system::log(&format!("abrindo: {}", self.config.video));
+        match Player::open(&self.config.video, surface, self.window, self.generation, self.config.muted) {
+            Ok(p) => {
+                p.set_volume(self.config.volume);
+                self.player = Some(p);
+                self.playing = true;
+                self.update_state();
+                Ok(())
+            }
+            Err(e) => {
+                system::log(&format!("falha ao abrir: 0x{:08X} {}", e.code().0, e.message()));
+                self.close_video();
+                Err(format!("Não foi possível abrir o vídeo.\n\n{}", e.message()))
+            }
+        }
+    }
+
+    /// Decide se o video deve estar rodando agora e guarda o motivo da pausa.
+    fn update_state(&mut self) {
+        // Sem video aberto nao ha o que pausar.
+        let reason = if self.player.is_none() {
+            None
+        } else {
+            logic::pause_reason(
+                self.user_paused,
+                self.locked,
+                self.display_off,
+                self.config.pause_battery && system::on_battery(),
+                self.config.pause_covered && desktop::desktop_is_covered(),
+            )
+        };
+        if reason != self.reason {
+            self.reason = reason;
+            let tip = match reason {
+                Some(why) => format!("VideoDesk - pausado: {}", why.label()),
+                None => "VideoDesk - por Ezequiel Schuster".to_string(),
+            };
+            TIP.with(|t| *t.borrow_mut() = tip);
+            unsafe { tray(self.window, NIM_MODIFY) };
+        }
+        let Some(player) = self.player.as_mut() else { return };
+        let should_play = reason.is_none();
+        if should_play != self.playing {
+            if should_play {
+                player.play();
+            } else {
+                player.pause();
+            }
+            self.playing = should_play;
+        }
+    }
+
+    /// Reaplica tocar/pausar quando o motor termina de carregar (o autoplay pode ignorar a pausa).
+    fn apply_state(&mut self) {
+        if let Some(player) = self.player.as_mut() {
+            if self.playing {
+                player.play();
+            } else {
+                player.pause();
+            }
+            player.invalidate();
+        }
+    }
+
+    /// Recria a janela (monitores mudaram ou o Explorer reiniciou).
+    fn rebuild_surface(&mut self) {
+        if self.player.is_none() && !self.pending {
+            return;
+        }
+        self.surface = None;
+        self.surface = Surface::create();
+        if let (Some(surface), Some(player)) = (self.surface.as_ref(), self.player.as_mut()) {
+            if player.attach(surface).is_err() {
+                self.player = None;
+                self.playing = false;
+                self.pending = true;
+            }
+        }
+    }
+
+    /// Verificacao periodica. Devolve o proximo video quando chega a hora da troca automatica.
+    fn watch(&mut self) -> Result<Option<String>, String> {
+        if !self.surface.as_ref().is_some_and(Surface::alive) {
+            self.rebuild_surface();
+        }
+        if self.pending && self.surface.is_some() {
+            self.open_video()?;
+        }
+        self.update_state();
+        if self.playing && self.config.rotate_min > 0 && !self.config.folder.is_empty() {
+            self.rotate_ticks += 1;
+            if self.rotate_ticks >= self.config.rotate_min * TICKS_PER_MINUTE {
+                return Ok(self.next_video());
+            }
+        }
+        Ok(None)
+    }
+
+    fn next_video(&mut self) -> Option<String> {
+        self.rotate_ticks = 0;
+        let files = system::list_media(&self.config.folder);
+        logic::next_after(&files, &self.config.video)
+            .filter(|next| !next.eq_ignore_ascii_case(&self.config.video))
+            .cloned()
+    }
+
+    fn model(&self) -> Model {
+        let c = &self.config;
+        Model {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            video: c.video.clone(),
+            video_name: logic::file_name(&c.video).to_string(),
+            paused: self.reason.map(|r| r.label().to_string()),
+            manual_pause: self.user_paused,
+            muted: c.muted,
+            volume: c.volume,
+            fit: Some(c.fit),
+            recents: c.recents.iter().map(|p| logic::file_name(p).to_string()).collect(),
+            current_recent: c.recents.iter().position(|p| p.eq_ignore_ascii_case(&c.video)),
+            folder_name: logic::file_name(c.folder.trim_end_matches('\\')).to_string(),
+            rotate_min: c.rotate_min,
+            pause_covered: c.pause_covered,
+            pause_battery: c.pause_battery,
+            autostart: self.autostart,
+            check_updates: c.check_updates,
+            new_version: self.new_version.as_ref().map(|v| v.0.clone()),
+            has_repo: update::repository().is_some(),
+            ..Model::default()
+        }
+    }
+
+    fn render(&mut self) {
+        let (Some(surface), Some(player)) = (self.surface.as_ref(), self.player.as_mut()) else { return };
+        if player.render(surface, self.config.fit).is_err() {
+            // Placa de video reiniciou (atualizacao de driver, suspensao): recria tudo.
+            self.player = None;
+            self.playing = false;
+            self.pending = true;
+        }
+    }
+}
+
+/// Atualiza o painel, se estiver aberto.
+pub fn refresh_panel() {
+    if panel::current().is_none() {
+        return;
+    }
+    if let Some(model) = with_app(|a| a.model()) {
+        panel::update(model);
+    }
+}
+
+/// Menus e caixas de dialogo tem laco proprio: um temporizador mantem o video rodando.
+fn keep_playing<R>(window: HWND, modal: impl FnOnce() -> R) -> R {
+    unsafe { SetTimer(Some(window), TIMER_MODAL, 15, None) };
+    let result = modal();
+    unsafe {
+        let _ = KillTimer(Some(window), TIMER_MODAL);
+    }
+    result
+}
+
+/// Abre um video escolhido pela pessoa e o guarda na lista.
+pub fn load(path: String) {
+    let result = with_app(|a| {
+        logic::push_recent(&mut a.config.recents, &path);
+        a.config.video = path;
+        a.user_paused = false;
+        a.rotate_ticks = 0;
+        system::save_config(&a.config);
+        a.open_video()
+    });
+    refresh_panel();
+    if let Some(Err(e)) = result {
+        message_box(&e);
+    }
+}
+
+pub fn set_volume(volume: u32) {
+    with_app(|a| {
+        a.config.volume = volume;
+        a.config.muted = volume == 0;
+        if let Some(p) = &a.player {
+            p.set_muted(a.config.muted);
+            p.set_volume(volume);
+        }
+    });
+    refresh_panel();
+}
+
+pub fn save_settings() {
+    with_app(|a| system::save_config(&a.config));
+}
+
+/// Aplica uma acao do painel ou do menu.
+pub fn perform(window: HWND, action: Action) {
+    // As caixas de dialogo ficam fora do emprestimo do estado: o video continua rodando.
+    match action {
+        Action::Choose => {
+            let owner = panel::current().unwrap_or(window);
+            if let Some(path) = keep_playing(window, || system::pick_video(owner)) {
+                load(path);
+            }
+            return;
+        }
+        Action::PickFolder => {
+            let owner = panel::current().unwrap_or(window);
+            if let Some(folder) = keep_playing(window, || system::pick_folder(owner)) {
+                choose_folder(folder);
+            }
+            return;
+        }
+        Action::Recent(i) => {
+            if let Some(Some(path)) = with_app(|a| a.config.recents.get(i).cloned()) {
+                load(path);
+            }
+            return;
+        }
+        Action::ToggleAutostart => {
+            let on = with_app(|a| !a.autostart);
+            if let Some(on) = on {
+                system::set_autostart(on);
+                let now = system::autostart_enabled();
+                with_app(|a| {
+                    a.autostart = now;
+                    a.config.autostart_exe = if now { system::current_exe() } else { String::new() };
+                    system::save_config(&a.config);
+                });
+                refresh_panel();
+            }
+            return;
+        }
+        Action::OpenSite => system::open_url(crate::author::SITE),
+        Action::OpenUpdate => {
+            if let Some(Some(url)) = with_app(|a| a.new_version.as_ref().map(|v| v.1.clone())) {
+                system::open_url(&url);
+            }
+        }
+        Action::OpenLog => system::open_log(),
+        Action::Gmail => system::open_gmail(),
+        Action::MailApp => system::open_mail_app(),
+        Action::GitHubIssue => {
+            if let Some(repo) = update::repository() {
+                system::open_url(&format!("https://github.com/{repo}/issues/new"));
+            }
+        }
+        _ => {}
+    }
+
+    let check_now = with_app(|a| {
+        let mut check_now = false;
+        match action {
+            Action::TogglePause => a.user_paused = !a.user_paused,
+            Action::ToggleSound => {
+                a.config.muted = !a.config.muted;
+                if !a.config.muted && a.config.volume == 0 {
+                    a.config.volume = 50;
+                }
+                if let Some(p) = &a.player {
+                    p.set_muted(a.config.muted);
+                    p.set_volume(a.config.volume);
+                }
+            }
+            Action::SetFit(fit) => a.config.fit = fit,
+            Action::ForgetRecent(i) => {
+                if i < a.config.recents.len() {
+                    a.config.recents.remove(i);
+                }
+            }
+            Action::Rotate(minutes) => {
+                a.config.rotate_min = minutes;
+                a.rotate_ticks = 0;
+            }
+            Action::ToggleCovered => a.config.pause_covered = !a.config.pause_covered,
+            Action::ToggleBattery => a.config.pause_battery = !a.config.pause_battery,
+            Action::ToggleUpdates => {
+                a.config.check_updates = !a.config.check_updates;
+                check_now = a.config.check_updates;
+                if !check_now {
+                    a.new_version = None;
+                }
+            }
+            Action::RemoveVideo => {
+                a.config.video.clear();
+                a.config.rotate_min = 0;
+                a.close_video();
+            }
+            _ => {}
+        }
+        system::save_config(&a.config);
+        if let Some(p) = &mut a.player {
+            p.invalidate();
+        }
+        a.update_state();
+        check_now
+    });
+    if check_now == Some(true) {
+        update::check(window);
+    }
+    refresh_panel();
+}
+
+fn choose_folder(folder: String) {
+    let files = system::list_media(&folder);
+    if files.is_empty() {
+        message_box("Essa pasta não tem vídeos nem GIFs.");
+        return;
+    }
+    let first = with_app(|a| {
+        a.config.folder = folder;
+        if a.config.rotate_min == 0 {
+            a.config.rotate_min = 15;
+        }
+        a.rotate_ticks = 0;
+        system::save_config(&a.config);
+        // Mantem o video atual se ele ja for da pasta.
+        (!files.iter().any(|f| f.eq_ignore_ascii_case(&a.config.video))).then(|| files[0].clone())
+    });
+    match first {
+        Some(Some(path)) => load(path),
+        _ => refresh_panel(),
+    }
+}
+
+unsafe fn tray(window: HWND, action: NOTIFY_ICON_MESSAGE) {
+    let mut data = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: window,
+        uID: 1,
+        uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+        uCallbackMessage: WM_TRAY,
+        ..Default::default()
+    };
+    let instance = GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0));
+    data.hIcon = LoadIconW(instance, PCWSTR(1 as *const u16)).unwrap_or_default();
+    TIP.with(|tip| {
+        let tip = tip.borrow();
+        let limit = data.szTip.len() - 1;
+        for (slot, c) in data.szTip.iter_mut().take(limit).zip(tip.encode_utf16()) {
+            *slot = c;
+        }
+    });
+    let ok = Shell_NotifyIconW(action, &data).as_bool();
+    if action != NIM_DELETE {
+        TRAY_OK.store(ok, Ordering::Relaxed);
+    }
+}
+
+/// Aviso do Windows perto do relogio; clicar nele abre o painel com o botao de baixar.
+unsafe fn notify_update(window: HWND, version: &str) {
+    let mut data = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: window,
+        uID: 1,
+        uFlags: NIF_INFO,
+        dwInfoFlags: NIIF_INFO,
+        ..Default::default()
+    };
+    let title = "VideoDesk tem versão nova".encode_utf16();
+    let text = format!("A versão {version} já pode ser baixada. Clique para abrir.");
+    for (slot, c) in data.szInfoTitle.iter_mut().take(63).zip(title) {
+        *slot = c;
+    }
+    for (slot, c) in data.szInfo.iter_mut().take(255).zip(text.encode_utf16()) {
+        *slot = c;
+    }
+    let _ = Shell_NotifyIconW(NIM_MODIFY, &data);
+}
+
+unsafe fn show_menu(window: HWND) {
+    // Copia o estado antes: o menu abre um laco de mensagens proprio.
+    let Some((paused, muted, has_video, has_folder)) = with_app(|a| {
+        (a.user_paused, a.config.muted, a.player.is_some(), !a.config.folder.is_empty())
+    }) else {
+        return;
+    };
+    let Ok(menu) = CreatePopupMenu() else { return };
+    let item = |id: usize, text: PCWSTR, checked: bool, enabled: bool| {
+        let mut flags = MF_STRING;
+        if checked {
+            flags |= MF_CHECKED;
+        }
+        if !enabled {
+            flags |= MF_GRAYED;
+        }
+        let _ = AppendMenuW(menu, flags, id, text);
+    };
+    item(ID_PANEL, w!("Abrir o VideoDesk"), false, true);
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+    item(ID_OPEN, w!("Escolher vídeo..."), false, true);
+    item(ID_PAUSE, if paused { w!("Continuar") } else { w!("Pausar") }, false, has_video);
+    item(ID_NEXT, w!("Próximo vídeo da pasta"), false, has_folder);
+    item(ID_SOUND, w!("Som ligado"), !muted, true);
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+    item(ID_CONTACT, w!("Relatar problema ou sugerir..."), false, true);
+    item(ID_LOG, w!("Abrir diagnóstico"), false, true);
+    item(ID_EXIT, w!("Sair"), false, true);
+    let _ = SetMenuDefaultItem(menu, ID_PANEL as u32, 0);
+
+    let mut point = POINT::default();
+    let _ = GetCursorPos(&mut point);
+    let _ = SetForegroundWindow(window);
+    let chosen = keep_playing(window, || {
+        TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, None, window, None)
+    });
+    let _ = DestroyMenu(menu);
+    let _ = PostMessageW(Some(window), WM_NULL, WPARAM(0), LPARAM(0));
+
+    match chosen.0 as usize {
+        ID_PANEL => panel::show(window),
+        ID_OPEN => perform(window, Action::Choose),
+        ID_PAUSE => perform(window, Action::TogglePause),
+        ID_SOUND => perform(window, Action::ToggleSound),
+        ID_NEXT => {
+            if let Some(Some(path)) = with_app(App::next_video) {
+                load(path);
+            }
+        }
+        ID_CONTACT => panel::show_tab(window, Tab::Contact),
+        ID_LOG => system::open_log(),
+        ID_EXIT => {
+            let _ = DestroyWindow(window);
+        }
+        _ => {}
+    }
+}
+
+fn on_timer(window: HWND) {
+    // Logo apos o login a barra de tarefas pode nao existir: insiste ate o icone entrar.
+    if !TRAY_OK.load(Ordering::Relaxed) {
+        unsafe {
+            tray(window, NIM_ADD);
+            if !TRAY_OK.load(Ordering::Relaxed) {
+                tray(window, NIM_MODIFY);
+            }
+        }
+    }
+    // Quem deixa o PC ligado tambem e avisado: confere de novo uma vez por dia.
+    let daily = with_app(|a| {
+        a.update_ticks += 1;
+        let due = a.update_ticks >= TICKS_PER_DAY;
+        if due {
+            a.update_ticks = 0;
+        }
+        due && a.config.check_updates
+    });
+    if daily == Some(true) {
+        update::check(window);
+    }
+    match with_app(App::watch) {
+        Some(Ok(Some(next))) => load(next),
+        Some(Err(e)) => message_box(&e),
+        _ => refresh_panel(),
+    }
+}
+
+unsafe extern "system" fn control_proc(window: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_TRAY => {
+            match lparam.0 as u32 {
+                WM_LBUTTONUP | NIN_BALLOON_CLICK => panel::show(window),
+                WM_RBUTTONUP => show_menu(window),
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            if wparam.0 == TIMER_MODAL {
+                with_app(App::render);
+            } else {
+                on_timer(window);
+            }
+            LRESULT(0)
+        }
+        WM_SHOW_PANEL => {
+            panel::show(window);
+            LRESULT(0)
+        }
+        WM_MODAL_LOOP => {
+            if wparam.0 == 1 {
+                SetTimer(Some(window), TIMER_MODAL, 15, None);
+            } else {
+                let _ = KillTimer(Some(window), TIMER_MODAL);
+            }
+            LRESULT(0)
+        }
+        WM_UPDATE_INFO => {
+            // O conteudo veio da internet: so e aceito se passar pela validacao.
+            let text = Box::from_raw(lparam.0 as *mut String);
+            let Some(repo) = update::repository() else { return LRESULT(0) };
+            let prefix = format!("https://github.com/{repo}/");
+            if let Some(found) = logic::parse_update(&text, env!("CARGO_PKG_VERSION"), &prefix) {
+                let version = found.0.clone();
+                // Avisa uma unica vez por versao.
+                let first_time = with_app(|a| {
+                    let new = a.config.check_updates && a.new_version.as_ref() != Some(&found);
+                    if new {
+                        a.new_version = Some(found);
+                    }
+                    new
+                });
+                if first_time == Some(true) {
+                    notify_update(window, &version);
+                    refresh_panel();
+                }
+            }
+            LRESULT(0)
+        }
+        WM_MEDIA_EVENT => {
+            let generation = (wparam.0 >> 16) as u32;
+            let event = (wparam.0 & 0xFFFF) as i32;
+            // Eventos repetitivos (progresso, tempo) ficam fora do diagnostico.
+            if event != MF_MEDIA_ENGINE_EVENT_TIMEUPDATE.0 && event != MF_MEDIA_ENGINE_EVENT_PROGRESS.0 {
+                system::log(&format!("evento {event} (0x{:08X})", lparam.0 as u32));
+            }
+            if event == MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA.0 {
+                let silent = with_app(|a| {
+                    a.player.as_ref().is_some_and(|p| p.generation == generation && !p.has_video())
+                });
+                if silent == Some(true) {
+                    system::log("sem faixa de video decodificavel");
+                    with_app(App::close_video);
+                    message_box(
+                        "O Windows não conseguiu decodificar a imagem deste vídeo.\n\n\
+                         Use um MP4 com codec H.264.",
+                    );
+                }
+            } else if event == MF_MEDIA_ENGINE_EVENT_CANPLAY.0 {
+                with_app(App::apply_state);
+            } else if event == MF_MEDIA_ENGINE_EVENT_ERROR.0 {
+                // So o erro do video atual gera aviso.
+                let current = with_app(|a| {
+                    let current = a.player.as_ref().is_some_and(|p| p.generation == generation);
+                    if current {
+                        a.close_video();
+                    }
+                    current
+                });
+                if current == Some(true) {
+                    message_box(&format!(
+                        "Este vídeo não pôde ser reproduzido (código 0x{:08X}).\n\n\
+                         Use um arquivo MP4 com codec H.264. Vídeos H.265/HEVC precisam da extensão \
+                         HEVC da Microsoft Store.",
+                        lparam.0 as u32
+                    ));
+                }
+            }
+            LRESULT(0)
+        }
+        WM_COPYDATA => {
+            let data = &*(lparam.0 as *const COPYDATASTRUCT);
+            if data.dwData == COPY_OPEN && !data.lpData.is_null() {
+                let bytes = std::slice::from_raw_parts(data.lpData as *const u8, data.cbData as usize);
+                if let Ok(path) = String::from_utf8(bytes.to_vec()) {
+                    load(path);
+                }
+            }
+            LRESULT(1)
+        }
+        WM_DISPLAYCHANGE => {
+            with_app(App::rebuild_surface);
+            LRESULT(0)
+        }
+        WM_WTSSESSION_CHANGE => {
+            with_app(|a| {
+                match wparam.0 as u32 {
+                    WTS_SESSION_LOCK => a.locked = true,
+                    WTS_SESSION_UNLOCK => a.locked = false,
+                    _ => {}
+                }
+                a.update_state();
+            });
+            LRESULT(0)
+        }
+        WM_POWERBROADCAST => {
+            if wparam.0 as u32 == PBT_POWERSETTINGCHANGE {
+                let setting = &*(lparam.0 as *const POWERBROADCAST_SETTING);
+                let guid: GUID = setting.PowerSetting;
+                if guid == GUID_CONSOLE_DISPLAY_STATE {
+                    with_app(|a| {
+                        a.display_off = setting.Data[0] == 0;
+                        a.update_state();
+                    });
+                }
+            }
+            LRESULT(1)
+        }
+        WM_DESTROY => {
+            if let Some(open) = panel::current() {
+                let _ = DestroyWindow(open);
+            }
+            tray(window, NIM_DELETE);
+            with_app(App::close_video);
+            PostQuitMessage(0);
+            LRESULT(0)
+        }
+        _ => {
+            // O Explorer reiniciou: recoloca o icone e o video.
+            if with_app(|a| a.taskbar_created) == Some(msg) {
+                tray(window, NIM_ADD);
+                with_app(App::rebuild_surface);
+                return LRESULT(0);
+            }
+            DefWindowProcW(window, msg, wparam, lparam)
+        }
+    }
+}
+
+/// Caminho recebido por linha de comando (arrastar um video sobre o .exe).
+fn argument_video() -> Option<String> {
+    let arg = std::env::args_os().nth(1)?;
+    let path = std::path::absolute(arg).ok()?;
+    path.is_file().then(|| path.to_string_lossy().into_owned())
+}
+
+fn has_flag(flag: &str) -> bool {
+    std::env::args().any(|a| a == flag)
+}
+
+/// Ja existe uma copia aberta: entrega o video ou pede para ela mostrar o painel.
+unsafe fn talk_to_running(path: Option<&str>) {
+    let Ok(other) = FindWindowW(CONTROL_CLASS, None) else { return };
+    let mut process = 0u32;
+    GetWindowThreadProcessId(other, Some(&mut process));
+    let _ = AllowSetForegroundWindow(process);
+    match path {
+        Some(path) => {
+            let data = COPYDATASTRUCT {
+                dwData: COPY_OPEN,
+                cbData: path.len() as u32,
+                lpData: path.as_ptr() as *mut _,
+            };
+            SendMessageW(other, WM_COPYDATA, Some(WPARAM(0)), Some(LPARAM(&data as *const _ as isize)));
+        }
+        None => {
+            let _ = PostMessageW(Some(other), WM_SHOW_PANEL, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+pub fn run() {
+    unsafe {
+        // Usado pelo desinstalador.
+        if has_flag("--cleanup") {
+            system::set_autostart(false);
+            return;
+        }
+        let argument = argument_video();
+        let started_by_windows = has_flag("--auto");
+        // Apenas uma copia aberta por vez.
+        let _mutex = CreateMutexW(None, false, w!("Local\\VideoDeskSingleton"));
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            if !started_by_windows {
+                talk_to_running(argument.as_deref());
+            }
+            return;
+        }
+
+        if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
+            return;
+        }
+        if MFStartup(MF_VERSION, MFSTARTUP_FULL).is_err() {
+            message_box(
+                "O recurso de mídia do Windows não está disponível.\n\n\
+                 Nas edições N do Windows, instale o \"Media Feature Pack\" em Recursos opcionais.",
+            );
+            return;
+        }
+
+        system::start_log();
+        desktop::register_class();
+        let instance = GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0));
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(control_proc),
+            hInstance: instance.unwrap_or_default(),
+            lpszClassName: CONTROL_CLASS,
+            ..Default::default()
+        };
+        RegisterClassW(&class);
+        let Ok(window) = CreateWindowExW(
+            WS_EX_TOOLWINDOW, CONTROL_CLASS, w!("VideoDesk"), WS_POPUP,
+            0, 0, 0, 0, None, None, instance, None,
+        ) else {
+            return;
+        };
+
+        let mut config = system::load_config();
+        if let Some(path) = argument {
+            config.video = path;
+        }
+        // Quem vem de uma versao anterior ja entra com o video atual na lista.
+        if !config.video.is_empty() {
+            let video = config.video.clone();
+            logic::push_recent(&mut config.recents, &video);
+        }
+        // Se o programa mudou de pasta (instalacao), o inicio automatico passa a apontar para ca.
+        let autostart = system::autostart_enabled();
+        if autostart && config.autostart_exe != system::current_exe() {
+            system::set_autostart(true);
+            config.autostart_exe = system::current_exe();
+        }
+        system::save_config(&config);
+        let check_updates = config.check_updates;
+
+        APP.with(|a| {
+            *a.borrow_mut() = Some(App {
+                window,
+                config,
+                player: None,
+                surface: None,
+                generation: 0,
+                user_paused: false,
+                locked: false,
+                display_off: false,
+                playing: false,
+                reason: None,
+                pending: false,
+                taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
+                autostart,
+                rotate_ticks: 0,
+                new_version: None,
+                update_ticks: 0,
+            })
+        });
+
+        tray(window, NIM_ADD);
+        let _ = WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION);
+        let _ = RegisterPowerSettingNotification(
+            HANDLE(window.0), &GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE,
+        );
+        SetTimer(Some(window), TIMER_WATCH, 500, None);
+
+        if let Some(Err(e)) = with_app(App::open_video) {
+            message_box(&e);
+        }
+        // Aberto pela pessoa: mostra a janela principal. No login: so o icone.
+        if !started_by_windows {
+            panel::show(window);
+        }
+        if check_updates {
+            update::check(window);
+        }
+
+        message_loop();
+
+        with_app(App::close_video);
+        APP.with(|a| *a.borrow_mut() = None);
+        let _ = MFShutdown();
+        CoUninitialize();
+    }
+}
+
+/// Dorme ate chegar uma mensagem; enquanto o video toca, acorda a cada 8 ms para buscar quadros.
+unsafe fn message_loop() {
+    let timer = CreateWaitableTimerExW(
+        None, None, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0,
+    )
+    // Windows 10 antigo nao tem o temporizador de alta resolucao.
+    .or_else(|_| CreateWaitableTimerExW(None, None, 0, TIMER_ALL_ACCESS.0))
+    .ok();
+    let mut armed = false;
+    let mut msg = MSG::default();
+    loop {
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            if msg.message == WM_QUIT {
+                if let Some(t) = timer {
+                    let _ = CloseHandle(t);
+                }
+                return;
+            }
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        let playing = with_app(|a| a.playing) == Some(true);
+        match timer {
+            Some(t) if playing => {
+                if !armed {
+                    let due = -80_000i64; // 8 ms em unidades de 100 ns
+                    armed = SetWaitableTimer(t, &due, 0, None, None, false).is_ok();
+                }
+                let woke = MsgWaitForMultipleObjects(Some(&[t]), false, 100, QS_ALLINPUT);
+                if woke == WAIT_OBJECT_0 {
+                    armed = false;
+                    with_app(App::render);
+                }
+            }
+            _ => {
+                // Pausado: um quadro pendente (troca de ajuste ou de monitor) ainda e desenhado.
+                with_app(App::render);
+                MsgWaitForMultipleObjects(None, false, 500, QS_ALLINPUT);
+            }
+        }
+    }
+}

@@ -1,0 +1,441 @@
+//! Regras puras (sem API do Windows), testaveis em qualquer sistema.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fit {
+    /// Preenche a tela inteira, cortando as sobras.
+    Cover,
+    /// Mostra o video inteiro, com barras pretas.
+    Contain,
+    /// Estica para o tamanho da tela.
+    Stretch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+/// Recorte do video em coordenadas normalizadas (0.0 a 1.0).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Crop {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+const FULL: Crop = Crop { left: 0.0, top: 0.0, right: 1.0, bottom: 1.0 };
+
+/// Calcula qual parte do video usar e onde desenhar dentro de um monitor.
+pub fn place(fit: Fit, video_w: u32, video_h: u32, monitor: Rect) -> (Crop, Rect) {
+    let mw = (monitor.right - monitor.left) as f64;
+    let mh = (monitor.bottom - monitor.top) as f64;
+    if video_w == 0 || video_h == 0 || mw <= 0.0 || mh <= 0.0 {
+        return (FULL, monitor);
+    }
+    let video = video_w as f64 / video_h as f64;
+    let screen = mw / mh;
+    match fit {
+        Fit::Stretch => (FULL, monitor),
+        Fit::Cover => {
+            let mut crop = FULL;
+            if video > screen {
+                let keep = (screen / video) as f32;
+                crop.left = (1.0 - keep) / 2.0;
+                crop.right = 1.0 - crop.left;
+            } else {
+                let keep = (video / screen) as f32;
+                crop.top = (1.0 - keep) / 2.0;
+                crop.bottom = 1.0 - crop.top;
+            }
+            (crop, monitor)
+        }
+        Fit::Contain => {
+            let (w, h) = if video > screen { (mw, mw / video) } else { (mh * video, mh) };
+            let left = monitor.left + ((mw - w) / 2.0).round() as i32;
+            let top = monitor.top + ((mh - h) / 2.0).round() as i32;
+            let dst = Rect { left, top, right: left + w.round() as i32, bottom: top + h.round() as i32 };
+            (FULL, dst)
+        }
+    }
+}
+
+/// Pedaco da tela do GIF ocupado por um quadro.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Area {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+/// Desenha um quadro BGRA sobre a tela BGRA. Pixels transparentes mantem o que havia antes.
+pub fn blit(canvas: &mut [u8], width: u32, height: u32, frame: &[u8], area: Area) {
+    for row in 0..area.h.min(height.saturating_sub(area.y)) {
+        for col in 0..area.w.min(width.saturating_sub(area.x)) {
+            let from = ((row * area.w + col) * 4) as usize;
+            let to = (((area.y + row) * width + area.x + col) * 4) as usize;
+            if frame[from + 3] != 0 {
+                canvas[to..to + 4].copy_from_slice(&frame[from..from + 4]);
+            }
+        }
+    }
+}
+
+/// Pinta a area de preto (descarte "restaurar fundo" do GIF).
+pub fn clear(canvas: &mut [u8], width: u32, height: u32, area: Area) {
+    for row in area.y..area.y.saturating_add(area.h).min(height) {
+        for col in area.x..area.x.saturating_add(area.w).min(width) {
+            let to = ((row * width + col) * 4) as usize;
+            canvas[to..to + 4].copy_from_slice(&[0, 0, 0, 255]);
+        }
+    }
+}
+
+/// Tempo do quadro em milissegundos. Como os navegadores, trata 0 ou 1 centesimo como 100 ms.
+pub fn gif_delay_ms(centiseconds: u16) -> u64 {
+    if centiseconds < 2 { 100 } else { centiseconds as u64 * 10 }
+}
+
+/// Definicao da tarefa agendada que abre o programa assim que o usuario entra.
+pub fn task_xml(user: &str, exe: &str) -> String {
+    let escape = |t: &str| t.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>5</Priority>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>{exe}</Command><Arguments>--auto</Arguments></Exec></Actions>
+</Task>"#,
+        user = escape(user),
+        exe = escape(exe),
+    )
+}
+
+pub const MAX_RECENTS: usize = 6;
+pub const ROTATE_CHOICES: [u32; 5] = [0, 5, 15, 30, 60];
+const MEDIA: [&str; 8] = ["mp4", "gif", "m4v", "mov", "wmv", "avi", "mkv", "webm"];
+
+/// Por que o video esta parado.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pause {
+    Manual,
+    Locked,
+    DisplayOff,
+    Battery,
+    Covered,
+}
+
+impl Pause {
+    pub fn label(self) -> &'static str {
+        match self {
+            Pause::Manual => "por voc\u{ea}",
+            Pause::Locked => "tela bloqueada",
+            Pause::DisplayOff => "monitor desligado",
+            Pause::Battery => "na bateria",
+            Pause::Covered => "janela maximizada",
+        }
+    }
+}
+
+/// Escolhe o motivo mais relevante; `None` significa que o video deve tocar.
+pub fn pause_reason(manual: bool, locked: bool, display_off: bool, battery: bool, covered: bool) -> Option<Pause> {
+    [
+        (manual, Pause::Manual),
+        (locked, Pause::Locked),
+        (display_off, Pause::DisplayOff),
+        (battery, Pause::Battery),
+        (covered, Pause::Covered),
+    ]
+    .into_iter()
+    .find_map(|(on, why)| on.then_some(why))
+}
+
+/// Coloca o video no topo da lista, sem repetir e sem passar do limite.
+pub fn push_recent(list: &mut Vec<String>, path: &str) {
+    list.retain(|p| !p.eq_ignore_ascii_case(path));
+    list.insert(0, path.to_string());
+    list.truncate(MAX_RECENTS);
+}
+
+pub fn is_media(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, e)| MEDIA.iter().any(|m| e.eq_ignore_ascii_case(m)))
+}
+
+/// Proximo arquivo da pasta depois do atual (a lista deve estar ordenada).
+pub fn next_after<'a>(files: &'a [String], current: &str) -> Option<&'a String> {
+    let position = files.iter().position(|f| f.eq_ignore_ascii_case(current));
+    match position {
+        Some(i) => files.get((i + 1) % files.len()),
+        None => files.first(),
+    }
+}
+
+/// Nome do arquivo, aceitando barras do Windows em qualquer sistema.
+pub fn file_name(path: &str) -> &str {
+    path.rsplit(['\\', '/']).next().unwrap_or(path)
+}
+
+/// "dono/projeto" do GitHub, so com caracteres seguros para montar enderecos.
+pub fn valid_repo(repo: &str) -> bool {
+    let ok = |part: &str| {
+        !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+    };
+    repo.split_once('/').is_some_and(|(owner, name)| ok(owner) && ok(name))
+}
+
+/// Codifica um texto para usar dentro de um link (mailto, Gmail).
+pub fn encode_url(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+fn version(text: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = text.trim().split('.').map(|p| p.parse::<u32>().ok());
+    let result = (parts.next()??, parts.next()??, parts.next()??);
+    parts.next().is_none().then_some(result)
+}
+
+/// Le o `versao.txt` publicado junto da versao. So avisa se for mais nova e o link for do proprio projeto.
+pub fn parse_update(text: &str, current: &str, prefix: &str) -> Option<(String, String)> {
+    let value = |key: &str| {
+        text.trim_start_matches('\u{feff}')
+            .lines()
+            .find_map(|l| l.trim().strip_prefix(key)?.trim_start().strip_prefix('='))
+            .map(str::trim)
+    };
+    let new = value("versao")?;
+    let url = value("url")?;
+    let safe = url.starts_with(prefix) && url.chars().all(|c| c.is_ascii_graphic() && c != '"');
+    (safe && version(new)? > version(current)?).then(|| (new.to_string(), url.to_string()))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Config {
+    pub video: String,
+    pub muted: bool,
+    pub fit: Fit,
+    pub pause_covered: bool,
+    pub pause_battery: bool,
+    pub volume: u32,
+    pub recents: Vec<String>,
+    pub folder: String,
+    pub rotate_min: u32,
+    pub check_updates: bool,
+    /// Caminho do programa registrado para iniciar com o Windows.
+    pub autostart_exe: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            video: String::new(),
+            muted: true,
+            fit: Fit::Cover,
+            pause_covered: true,
+            pause_battery: true,
+            volume: 60,
+            recents: Vec::new(),
+            folder: String::new(),
+            rotate_min: 0,
+            check_updates: true,
+            autostart_exe: String::new(),
+        }
+    }
+}
+
+impl Config {
+    pub fn parse(text: &str) -> Config {
+        let mut c = Config::default();
+        for line in text.trim_start_matches('\u{feff}').lines() {
+            let Some((key, value)) = line.split_once('=') else { continue };
+            let on = value.trim() == "1";
+            match key.trim() {
+                "video" => c.video = value.trim().to_string(),
+                "mudo" => c.muted = on,
+                "ajuste" => {
+                    c.fit = match value.trim() {
+                        "ajustar" => Fit::Contain,
+                        "esticar" => Fit::Stretch,
+                        _ => Fit::Cover,
+                    }
+                }
+                "pausar_coberto" => c.pause_covered = on,
+                "pausar_bateria" => c.pause_battery = on,
+                "volume" => c.volume = value.trim().parse().unwrap_or(c.volume).min(100),
+                "recente" if c.recents.len() < MAX_RECENTS => c.recents.push(value.trim().to_string()),
+                "pasta" => c.folder = value.trim().to_string(),
+                "troca_min" => c.rotate_min = value.trim().parse().unwrap_or(0).min(1440),
+                "avisar_versao" => c.check_updates = on,
+                "inicio_exe" => c.autostart_exe = value.trim().to_string(),
+                _ => {}
+            }
+        }
+        c
+    }
+
+    pub fn serialize(&self) -> String {
+        let fit = match self.fit {
+            Fit::Cover => "preencher",
+            Fit::Contain => "ajustar",
+            Fit::Stretch => "esticar",
+        };
+        let mut text = format!(
+            "video={}\nmudo={}\najuste={}\npausar_coberto={}\npausar_bateria={}\n",
+            self.video, self.muted as u8, fit, self.pause_covered as u8, self.pause_battery as u8
+        );
+        text += &format!(
+            "volume={}\npasta={}\ntroca_min={}\navisar_versao={}\ninicio_exe={}\n",
+            self.volume, self.folder, self.rotate_min, self.check_updates as u8, self.autostart_exe
+        );
+        for recent in &self.recents {
+            text += &format!("recente={recent}\n");
+        }
+        text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HD: Rect = Rect { left: 0, top: 0, right: 1920, bottom: 1080 };
+
+    #[test]
+    fn same_ratio_uses_everything() {
+        for fit in [Fit::Cover, Fit::Contain, Fit::Stretch] {
+            let (crop, dst) = place(fit, 1280, 720, HD);
+            assert_eq!(dst, HD);
+            assert!((crop.right - crop.left - 1.0).abs() < 1e-5);
+            assert!((crop.bottom - crop.top - 1.0).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn cover_crops_the_sides_of_a_wide_video() {
+        let (crop, dst) = place(Fit::Cover, 2560, 1080, HD);
+        assert_eq!(dst, HD);
+        assert!((crop.left - 0.125).abs() < 1e-5 && (crop.right - 0.875).abs() < 1e-5);
+        assert_eq!((crop.top, crop.bottom), (0.0, 1.0));
+    }
+
+    #[test]
+    fn contain_adds_side_bars_on_second_monitor() {
+        let monitor = Rect { left: 1920, top: 0, right: 3840, bottom: 1080 };
+        let (_, dst) = place(Fit::Contain, 1080, 1080, monitor);
+        assert_eq!(dst, Rect { left: 2340, top: 0, right: 3420, bottom: 1080 });
+    }
+
+    #[test]
+    fn unknown_video_size_is_safe() {
+        assert_eq!(place(Fit::Cover, 0, 0, HD), (FULL, HD));
+    }
+
+    #[test]
+    fn config_round_trip_keeps_path_with_symbols() {
+        let c = Config {
+            video: r"C:\Vídeos\a=b #1 100%.mp4".into(),
+            muted: false,
+            fit: Fit::Contain,
+            pause_covered: false,
+            pause_battery: true,
+            volume: 35,
+            recents: vec![r"C:\a.mp4".into(), r"D:\b c.gif".into()],
+            folder: r"C:\Vídeos".into(),
+            rotate_min: 15,
+            check_updates: false,
+            autostart_exe: r"C:\VideoDesk.exe".into(),
+        };
+        assert_eq!(Config::parse(&c.serialize()), c);
+    }
+
+    #[test]
+    fn gif_frame_keeps_background_where_transparent_and_clips() {
+        let mut canvas = [1u8, 1, 1, 255].repeat(4); // tela 2x2
+        let frame = [9, 9, 9, 255, 7, 7, 7, 0, 5, 5, 5, 255, 4, 4, 4, 255];
+        blit(&mut canvas, 2, 2, &frame, Area { x: 0, y: 1, w: 2, h: 2 });
+        assert_eq!(canvas, [1, 1, 1, 255, 1, 1, 1, 255, 9, 9, 9, 255, 1, 1, 1, 255]);
+    }
+
+    #[test]
+    fn gif_clear_only_touches_its_area() {
+        let mut canvas = [3u8, 3, 3, 255].repeat(4);
+        clear(&mut canvas, 2, 2, Area { x: 1, y: 0, w: 5, h: 1 });
+        assert_eq!(canvas, [3, 3, 3, 255, 0, 0, 0, 255, 3, 3, 3, 255, 3, 3, 3, 255]);
+    }
+
+    #[test]
+    fn gif_very_short_delays_are_slowed_down() {
+        assert_eq!((gif_delay_ms(0), gif_delay_ms(1), gif_delay_ms(4)), (100, 100, 40));
+    }
+
+    #[test]
+    fn startup_task_escapes_the_path_and_never_expires() {
+        let xml = task_xml("PC\\Ana", r"C:\A & B\VideoDesk.exe");
+        assert!(xml.contains(r"<Command>C:\A &amp; B\VideoDesk.exe</Command>"));
+        assert!(xml.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
+    }
+
+    #[test]
+    fn recents_move_to_top_without_duplicates() {
+        let mut list = Vec::new();
+        for name in ["a", "b", "c", "d", "e", "f", "g", "B"] {
+            push_recent(&mut list, name);
+        }
+        assert_eq!(list, ["B", "g", "f", "e", "d", "c"]);
+    }
+
+    #[test]
+    fn rotation_wraps_and_recovers() {
+        let files: Vec<String> = ["1.mp4", "2.gif"].map(String::from).to_vec();
+        assert_eq!(next_after(&files, "1.MP4").unwrap(), "2.gif");
+        assert_eq!(next_after(&files, "2.gif").unwrap(), "1.mp4");
+        assert_eq!(next_after(&files, "outro").unwrap(), "1.mp4");
+        assert_eq!(next_after(&[], "x"), None);
+        assert!(is_media("a.WebM") && !is_media("a.txt") && !is_media("mp4"));
+    }
+
+    #[test]
+    fn manual_pause_wins_over_automatic_ones() {
+        assert_eq!(pause_reason(true, false, false, true, true), Some(Pause::Manual));
+        assert_eq!(pause_reason(false, false, false, false, true), Some(Pause::Covered));
+        assert_eq!(pause_reason(false, false, false, false, false), None);
+    }
+
+    #[test]
+    fn update_only_when_newer_and_from_own_project() {
+        let prefix = "https://github.com/dono/videodesk/";
+        let file = |v: &str, u: &str| format!("versao={v}\r\nurl={u}\r\n");
+        let page = "https://github.com/dono/videodesk/releases/latest";
+        assert!(parse_update(&file("1.10.0", page), "1.5.0", prefix).is_some());
+        assert!(parse_update(&file("1.5.0", page), "1.5.0", prefix).is_none());
+        assert!(parse_update(&file("9.0.0", "https://github.com/outro/x"), "1.5.0", prefix).is_none());
+        assert!(parse_update("<!doctype html><html></html>", "1.5.0", prefix).is_none());
+    }
+
+    #[test]
+    fn repository_names_and_links_are_safe() {
+        assert!(valid_repo("Ezequiel-S/videodesk"));
+        assert!(!valid_repo("semBarra") && !valid_repo("a/b/c") && !valid_repo("a/b?x"));
+        assert_eq!(encode_url("Olá & fim\n"), "Ol%C3%A1%20%26%20fim%0A");
+    }
+
+    #[test]
+    fn broken_config_falls_back_to_defaults() {
+        assert_eq!(Config::parse("lixo\n\n???"), Config::default());
+    }
+}
