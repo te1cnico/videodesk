@@ -122,3 +122,7 @@ Gostou? O VideoDesk é gratuito. Apoie com qualquer valor:
 ---
 
 © 2026 Ezequiel Schuster
+
+## Licença
+
+Código aberto sob a licença [MIT](LICENSE).

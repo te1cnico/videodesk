@@ -1,6 +1,6 @@
 [package]
 name = "videodesk"
-version = "1.6.0"
+version = "1.6.1"
 authors = ["Ezequiel Schuster"]
 edition = "2021"
 description = "Video animado na area de trabalho do Windows 10 e 11"

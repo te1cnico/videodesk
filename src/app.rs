@@ -12,6 +12,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::{RegisterPowerSettingNotification, POWERBROADCAST_SETTING};
 use windows::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
 use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
+use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -48,7 +49,24 @@ const ID_NEXT: usize = 13;
 const ID_CONTACT: usize = 14;
 /// Clique no aviso que aparece perto do relogio (WM_USER + 5).
 const NIN_BALLOON_CLICK: u32 = 0x405;
-const TICKS_PER_DAY: u32 = TICKS_PER_MINUTE * 60 * 24;
+// Confere atualizacoes a cada 6 horas (antes: 1 vez por dia) e tambem ao abrir o painel.
+const TICKS_PER_DAY: u32 = TICKS_PER_MINUTE * 60 * 6;
+/// Intervalo minimo entre duas conferencias disparadas ao abrir o painel.
+const MIN_CHECK_GAP_MS: u64 = 10 * 60 * 1000;
+static LAST_CHECK_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Ao abrir o painel confere se saiu versao nova (no maximo a cada 10 minutos).
+unsafe fn check_on_open(window: HWND) {
+    let now = GetTickCount64();
+    let last = LAST_CHECK_MS.load(Ordering::Relaxed);
+    if last != 0 && now.saturating_sub(last) < MIN_CHECK_GAP_MS {
+        return;
+    }
+    if with_app(|a| a.config.check_updates) == Some(true) {
+        LAST_CHECK_MS.store(now, Ordering::Relaxed);
+        update::check(window);
+    }
+}
 const ID_LOG: usize = 21;
 const ID_EXIT: usize = 20;
 
@@ -644,7 +662,10 @@ unsafe extern "system" fn control_proc(window: HWND, msg: u32, wparam: WPARAM, l
     match msg {
         WM_TRAY => {
             match lparam.0 as u32 {
-                WM_LBUTTONUP | NIN_BALLOON_CLICK => panel::show(window),
+                WM_LBUTTONUP | NIN_BALLOON_CLICK => {
+                    panel::show(window);
+                    check_on_open(window);
+                }
                 WM_RBUTTONUP => show_menu(window),
                 _ => {}
             }
@@ -660,6 +681,7 @@ unsafe extern "system" fn control_proc(window: HWND, msg: u32, wparam: WPARAM, l
         }
         WM_SHOW_PANEL => {
             panel::show(window);
+            check_on_open(window);
             LRESULT(0)
         }
         WM_MODAL_LOOP => {

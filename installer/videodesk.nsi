@@ -5,7 +5,7 @@ Unicode true
 
 !define NAME "VideoDesk"
 !ifndef VERSION
-  !define VERSION "1.6.0"
+  !define VERSION "1.6.1"
 !endif
 !define AUTHOR "Ezequiel Schuster"
 !define SITE "https://informatica-ezequiel.web.app"

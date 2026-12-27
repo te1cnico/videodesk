@@ -4,6 +4,14 @@ Cada atualização é registrada aqui. Para publicar uma versão nova, siga os p
 **Publicar uma versão nova** no `LEIA-ME.md`. O teste automático confere que a versão do
 `Cargo.toml`, do `Cargo.lock`, do `installer/videodesk.nsi` e deste arquivo é a mesma.
 
+## [1.6.1] - 2026-12-27
+
+**SUMMARY para o GitHub Desktop:** `v1.6.1: aviso de atualização sem reiniciar e imagem real no README`
+
+### Corrigido
+- **Atualização só aparecia depois de fechar e abrir o app:** o programa procurava versão nova apenas ao iniciar e uma vez por dia. Agora confere também **ao abrir o painel** (no máximo a cada 10 minutos) e **a cada 6 horas**.
+- **README:** a imagem do painel agora é uma captura real da versão 1.6 (com o vídeo padrão).
+
 ## [1.6.0] - 2026-12-17
 
 **SUMMARY para o GitHub Desktop:** `v1.6.0: idiomas, cores e temas, apoio via PayPal e apps do criador`

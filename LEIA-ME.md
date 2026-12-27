@@ -87,7 +87,7 @@ Configurações do Windows > Aplicativos > Aplicativos instalados > **VideoDesk*
 
 O arquivo `.github/workflows/compilar.yml` compila no Windows do próprio GitHub.
 Aba **Actions** > **Compilar VideoDesk** > o instalador fica em **Artifacts**.
-Uma tag `v1.6.0` enviada ao GitHub publica o instalador em **Releases**.
+Uma tag `v1.6.1` enviada ao GitHub publica o instalador em **Releases**.
 
 ## Estrutura
 

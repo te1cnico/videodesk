@@ -98,3 +98,7 @@ Like it? VideoDesk is free. Support it with any amount:
 ---
 
 © 2026 Ezequiel Schuster
+
+## License
+
+Open source under the [MIT license](LICENSE).
