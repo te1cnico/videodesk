@@ -1,11 +1,11 @@
-; Instalador do VideoDesk (por usuario, sem pedir administrador).
+﻿; Instalador do VideoDesk (por usuario, sem pedir administrador).
 ; Compilar a partir desta pasta:  makensis videodesk.nsi
 Unicode true
 !include "MUI2.nsh"
 
 !define NAME "VideoDesk"
 !ifndef VERSION
-  !define VERSION "1.5.0"
+  !define VERSION "1.6.0"
 !endif
 !define AUTHOR "Ezequiel Schuster"
 !define SITE "https://informatica-ezequiel.web.app"
@@ -20,7 +20,7 @@ OutFile "VideoDesk-Setup.exe"
 RequestExecutionLevel user
 InstallDir "$LOCALAPPDATA\Programs\VideoDesk"
 SetCompressor /SOLID lzma
-BrandingText "${NAME} - criado por ${AUTHOR}"
+BrandingText "${NAME} - ${AUTHOR}"
 
 VIProductVersion "${VERSION}.0"
 VIAddVersionKey /LANG=1046 "ProductName" "${NAME}"
@@ -32,8 +32,8 @@ VIAddVersionKey /LANG=1046 "LegalCopyright" "${AUTHOR} - ${SITE}"
 !define MUI_ICON "..\res\app.ico"
 !define MUI_UNICON "..\res\app.ico"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${EXE}"
-!define MUI_FINISHPAGE_RUN_TEXT "Abrir o VideoDesk"
-!define MUI_FINISHPAGE_LINK "Site do criador: ${AUTHOR}"
+!define MUI_FINISHPAGE_RUN_TEXT "$(FINISH_RUN)"
+!define MUI_FINISHPAGE_LINK "$(FINISH_LINK)"
 !define MUI_FINISHPAGE_LINK_LOCATION "${SITE}"
 
 !insertmacro MUI_PAGE_WELCOME
@@ -41,7 +41,24 @@ VIAddVersionKey /LANG=1046 "LegalCopyright" "${AUTHOR} - ${SITE}"
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
+; O instalador usa o idioma do Windows; se nao houver traducao, fica em ingles (o primeiro da lista).
+!insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "PortugueseBR"
+!insertmacro MUI_LANGUAGE "Spanish"
+!insertmacro MUI_LANGUAGE "French"
+!insertmacro MUI_LANGUAGE "German"
+
+LangString FINISH_RUN ${LANG_ENGLISH} "Open VideoDesk"
+LangString FINISH_RUN ${LANG_PORTUGUESEBR} "Abrir o VideoDesk"
+LangString FINISH_RUN ${LANG_SPANISH} "Abrir VideoDesk"
+LangString FINISH_RUN ${LANG_FRENCH} "Ouvrir VideoDesk"
+LangString FINISH_RUN ${LANG_GERMAN} "VideoDesk öffnen"
+
+LangString FINISH_LINK ${LANG_ENGLISH} "Creator's website: ${AUTHOR}"
+LangString FINISH_LINK ${LANG_PORTUGUESEBR} "Site do criador: ${AUTHOR}"
+LangString FINISH_LINK ${LANG_SPANISH} "Sitio del creador: ${AUTHOR}"
+LangString FINISH_LINK ${LANG_FRENCH} "Site du créateur : ${AUTHOR}"
+LangString FINISH_LINK ${LANG_GERMAN} "Website des Entwicklers: ${AUTHOR}"
 
 Section "Install"
   ; Fecha uma copia aberta para poder substituir o arquivo.
@@ -82,6 +99,7 @@ Section "Uninstall"
   Delete "$DESKTOP\${NAME}.lnk"
   Delete "$APPDATA\VideoDesk\config.txt"
   Delete "$APPDATA\VideoDesk\diagnostico.txt"
+  Delete "$APPDATA\VideoDesk\padrao.mp4"
   RMDir "$APPDATA\VideoDesk"
   DeleteRegKey HKCU "${UNINSTALL}"
 SectionEnd

@@ -1,12 +1,23 @@
 # VideoDesk: vídeo animado como papel de parede no Windows 10 e 11
 
-Coloque um **vídeo MP4 ou um GIF** atrás dos ícones da área de trabalho. Leve, gratuito e em português.
+**Português** · [English](README.en.md)
+
+Coloque um **vídeo MP4 ou um GIF** atrás dos ícones da área de trabalho. Leve, gratuito e em cinco idiomas.
 
 ## [⬇ Baixar o VideoDesk para Windows](../../releases/latest/download/VideoDesk-Setup.exe)
 
 ![Ilustração do painel do VideoDesk](docs/painel.png)
 
 *Ilustração do painel; as fontes podem variar um pouco no seu Windows.*
+
+<details>
+<summary>Ver mais telas (Ajustes, Apps e Apoiar)</summary>
+
+![Aba Ajustes: idioma, tema e cor](docs/ajustes.png)
+![Aba Apps do criador](docs/apps.png)
+![Aba Apoiar: PIX e PayPal](docs/apoiar.png)
+
+</details>
 
 ## O que ele faz
 
@@ -17,8 +28,11 @@ Coloque um **vídeo MP4 ou um GIF** atrás dos ícones da área de trabalho. Lev
 - Lista dos seus últimos vídeos
 - Troca automática entre os vídeos de uma pasta (5, 15, 30 ou 60 minutos)
 - Pausa sozinho com janela maximizada ou jogo, tela bloqueada, monitor desligado ou na bateria
-- Inicia junto com o Windows, se você quiser
+- Já vem com um vídeo de exemplo (olhos animados) para você ver funcionando na primeira vez
+- Inicia junto com o Windows (já vem marcado na primeira vez; dá para desligar)
 - Avisa quando há versão nova
+- **Português, English, Español, Français e Deutsch** (usa o idioma do Windows; troque em **Ajustes**)
+- **Tema preto (padrão), escuro ou claro** e **cor de destaque** à sua escolha
 
 ## Como instalar
 
@@ -33,7 +47,8 @@ Não precisa de senha de administrador.
 
 1. Clique em **Escolher vídeo** ou arraste um MP4 ou GIF para dentro do painel.
 2. Minimize as janelas (`Win + D`) para ver o resultado.
-3. Marque **Iniciar com o Windows** para o vídeo voltar depois de reiniciar.
+3. O **Iniciar com o Windows** já vem marcado, para o vídeo voltar depois de reiniciar. Desmarque se preferir.
+4. Em **Ajustes** você troca o idioma, o tema e a cor.
 
 Um clique no ícone perto do relógio abre o painel. O botão direito abre o menu rápido.
 No Windows 11 o ícone pode estar dentro da setinha `^`.
@@ -82,13 +97,27 @@ O instalador é compilado pelo GitHub Actions a partir deste código.
 - Ou abra um [chamado aqui no GitHub](../../issues/new)
 - Site: https://informatica-ezequiel.web.app
 
+## Outros apps do criador
+
+- **LiguePC**: ligue seu PC de qualquer lugar, pelo celular ou navegador (site em português, inglês e espanhol). https://poweron-rho.vercel.app
+- **Jarvis**: assistente de voz offline em Rust, em português. https://github.com/te1cnico/jarvis
+
+No VideoDesk eles aparecem só na aba **Apps** e em um link pequeno no rodapé. Depois de atualizar, um aviso
+único apresenta o LiguePC; ele tem o botão **Não mostrar novamente**, e a opção também pode ser desligada em **Ajustes**.
+
 ## Apoie o criador
 
-Gostou? O VideoDesk é gratuito. Apoie com um PIX de qualquer valor.
+Gostou? O VideoDesk é gratuito. Apoie com qualquer valor:
 
-<img src="docs/pix.png" alt="QR Code PIX de Ezequiel Schuster" width="220">
+<table>
+<tr>
+<td align="center"><b>PIX (Brasil)</b><br><img src="docs/pix.png" alt="QR Code PIX de Ezequiel Schuster" width="220"></td>
+<td align="center"><b>PayPal</b><br><a href="https://www.paypal.com/qrcodes/p2pqrc/PBJX3EJMY9RBL"><img src="docs/paypal.png" alt="QR Code PayPal de Ezequiel Schuster" width="220"></a></td>
+</tr>
+</table>
 
-Chave PIX: `daaa8782-8873-4947-8933-a44ccd2612cc`
+- Chave PIX: `daaa8782-8873-4947-8933-a44ccd2612cc`
+- PayPal: https://www.paypal.com/qrcodes/p2pqrc/PBJX3EJMY9RBL
 
 ---
 

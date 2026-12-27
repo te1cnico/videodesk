@@ -19,7 +19,9 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::app;
 use crate::hud::{self, Action, Align, Color, Draw, Model, Scene, Tab, HEIGHT, WIDTH};
+use crate::i18n::{t, S};
 use crate::logic::{is_media, Rect};
+use crate::theme::Theme;
 
 const CLASS: PCWSTR = w!("VideoDeskPanel");
 
@@ -36,6 +38,8 @@ struct State {
     dragging_volume: bool,
     thumb_path: String,
     thumb: isize,
+    /// Barra de titulo escura (acompanha o tema).
+    dark: bool,
 }
 
 thread_local! {
@@ -54,8 +58,8 @@ pub fn current() -> Option<HWND> {
     with(|s| s.window).filter(|w| *w != 0).map(handle)
 }
 
-fn rgb(color: Color) -> COLORREF {
-    let c = color.rgb();
+fn rgb(color: Color, theme: Theme) -> COLORREF {
+    let c = color.rgb(theme);
     COLORREF((c >> 16) | (c & 0xFF00) | ((c & 0xFF) << 16))
 }
 
@@ -108,9 +112,8 @@ pub fn show(owner: HWND) {
         ) else {
             return;
         };
-        // Barra de titulo escura, combinando com o painel.
-        let dark = BOOL::from(true);
-        let _ = DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as *const _, 4);
+        // Barra de titulo escura, combinando com o painel (o tema claro a troca depois).
+        titlebar(window, true);
         DragAcceptFiles(window, true);
         with(|s| {
             s.window = window.0 as isize;
@@ -120,6 +123,7 @@ pub fn show(owner: HWND) {
             s.focus = None;
             s.copied = None;
             s.model = Model::default();
+            s.dark = true;
         });
         app::refresh_panel();
         let _ = ShowWindow(window, SW_SHOW);
@@ -127,9 +131,14 @@ pub fn show(owner: HWND) {
     }
 }
 
+unsafe fn titlebar(window: HWND, dark: bool) {
+    let value = BOOL::from(dark);
+    let _ = DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &value as *const _ as *const _, 4);
+}
+
 /// Redesenha somente se algo mudou. Chamado pelo programa principal.
 pub fn update(mut model: Model) {
-    let Some(Some((window, load))) = with(|s| {
+    let Some(Some((window, load, titlebar_change))) = with(|s| {
         if s.window == 0 {
             return None;
         }
@@ -140,11 +149,20 @@ pub fn update(mut model: Model) {
             return None;
         }
         s.scene = hud::build(&model);
+        let dark = !model.theme.mode.is_light();
+        let titlebar_change = (dark != s.dark).then_some(dark);
+        if let Some(dark) = titlebar_change {
+            s.dark = dark;
+        }
         s.model = model;
-        Some((s.window, load))
+        Some((s.window, load, titlebar_change))
     }) else {
         return;
     };
+    // A barra de titulo muda fora do emprestimo: o Windows pode processar mensagens no meio.
+    if let Some(dark) = titlebar_change {
+        unsafe { titlebar(handle(window), dark) };
+    }
     // A miniatura e lida fora do emprestimo: o Windows pode processar mensagens no meio.
     if let Some(path) = load {
         with(|s| s.thumb_path = path.clone());
@@ -200,6 +218,7 @@ unsafe fn paint(window: HWND) {
     let screen = BeginPaint(window, &mut info);
     with(|s| {
         let scale = s.scale;
+        let th = s.scene.theme;
         let px = |v: i32| v * scale / 1000;
         let to_rect = |r: &Rect| RECT { left: px(r.left), top: px(r.top), right: px(r.right), bottom: px(r.bottom) };
         // Desenha numa imagem na memoria e copia de uma vez, sem piscar.
@@ -214,11 +233,11 @@ unsafe fn paint(window: HWND) {
         for draw in &s.scene.draws {
             match draw {
                 Draw::Fill(r, color) => {
-                    SetDCBrushColor(dc, rgb(*color));
+                    SetDCBrushColor(dc, rgb(*color, th));
                     FillRect(dc, &to_rect(r), brush);
                 }
                 Draw::Line(x1, y1, x2, y2, color) => {
-                    SetDCPenColor(dc, rgb(*color));
+                    SetDCPenColor(dc, rgb(*color, th));
                     let _ = MoveToEx(dc, px(*x1), px(*y1), None);
                     let _ = LineTo(dc, px(*x2), px(*y2));
                 }
@@ -228,7 +247,7 @@ unsafe fn paint(window: HWND) {
                         CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0, w!("Bahnschrift"),
                     );
                     let old = SelectObject(dc, HGDIOBJ(font.0));
-                    SetTextColor(dc, rgb(*color));
+                    SetTextColor(dc, rgb(*color, th));
                     let side = match align {
                         Align::Left => DT_LEFT,
                         Align::Center => DT_CENTER,
@@ -254,7 +273,7 @@ unsafe fn paint(window: HWND) {
         if let Some((r, _)) = s.focus.and_then(|i| s.scene.hits.get(i)) {
             let mut area = to_rect(r);
             let _ = InflateRect(&mut area, 3, 3);
-            SetDCBrushColor(dc, rgb(Color::White));
+            SetDCBrushColor(dc, rgb(Color::White, th));
             FrameRect(dc, &area, brush);
         }
         let _ = BitBlt(screen, 0, 0, px(WIDTH), px(HEIGHT), Some(dc), 0, 0, SRCCOPY);
@@ -335,6 +354,12 @@ fn run(window: HWND, action: Action) {
                 rebuild();
             }
         }
+        Action::CopyPaypal => {
+            if unsafe { copy_text(window, crate::author::PAYPAL_URL) } {
+                with(|s| s.copied = Some(action));
+                rebuild();
+            }
+        }
         Action::CopyEmail => {
             if unsafe { copy_text(window, crate::author::EMAIL) } {
                 with(|s| s.copied = Some(action));
@@ -411,7 +436,12 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, wparam: WPARAM, lpa
             let (count, focus) = with(|s| (s.scene.hits.len(), s.focus)).unwrap_or((0, None));
             let focused = || with(|s| s.focus.and_then(|i| s.scene.hits.get(i)).map(|h| h.1)).flatten();
             if key == VK_ESCAPE {
-                let _ = DestroyWindow(window);
+                // Com o cartao de novidades aberto, Esc so fecha o cartao.
+                if with(|s| s.model.news) == Some(true) {
+                    run(window, Action::NewsClose);
+                } else {
+                    let _ = DestroyWindow(window);
+                }
             } else if key == VK_TAB && count > 0 {
                 let back = GetKeyState(VK_SHIFT.0 as i32) < 0;
                 let next = match focus {
@@ -442,7 +472,8 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, wparam: WPARAM, lpa
             if is_media(&path) {
                 app::load(path);
             } else {
-                app::message_box("Este tipo de arquivo não é aceito. Use MP4 ou GIF.");
+                let lang = with(|s| s.model.lang).unwrap_or_default();
+                app::message_box(t(lang, S::ErrNotAccepted));
             }
             LRESULT(0)
         }

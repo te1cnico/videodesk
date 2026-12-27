@@ -57,4 +57,10 @@ jobs:
         run: |
           # E este arquivo que os programas ja instalados consultam.
           @("versao=$env:VERSAO", "url=https://github.com/$env:GITHUB_REPOSITORY/releases/latest") | Set-Content -Encoding ascii versao.txt
-          gh release create $env:GITHUB_REF_NAME installer/VideoDesk-Setup.exe versao.txt --title "VideoDesk $env:GITHUB_REF_NAME" --notes "Video animado na area de trabalho do Windows 10 e 11. Criado por Ezequiel Schuster - https://informatica-ezequiel.web.app - Contato: te1cnico@gmail.com"
+          # Texto da versao: o trecho "## [versao]" do CHANGELOG.md (ou um texto padrao se nao achar).
+          $log = Get-Content CHANGELOG.md -Raw -Encoding utf8
+          $found = [regex]::Match($log, "(?ms)^## \[$([regex]::Escape($env:VERSAO))\][^\r\n]*\r?\n(.*?)(?=^## \[|\z)")
+          $notes = if ($found.Success) { $found.Groups[1].Value.Trim() } else { "Video animado na area de trabalho do Windows 10 e 11." }
+          $notes += "`n`nCriado por Ezequiel Schuster - https://informatica-ezequiel.web.app - Contato: te1cnico@gmail.com"
+          Set-Content -Path release-notes.md -Value $notes -Encoding utf8
+          gh release create $env:GITHUB_REF_NAME installer/VideoDesk-Setup.exe versao.txt --title "VideoDesk $env:GITHUB_REF_NAME" --notes-file release-notes.md

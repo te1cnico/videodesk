@@ -3,7 +3,9 @@
 
 mod author;
 mod hud;
+mod i18n;
 mod logic;
+mod theme;
 
 #[cfg(windows)]
 mod gif;

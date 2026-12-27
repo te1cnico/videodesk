@@ -16,9 +16,12 @@ use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::author::{CREATOR_GITHUB, JARVIS_URL, PAYPAL_URL, LIGUEPC_URL};
 use crate::desktop::{self, Surface};
 use crate::hud::{Action, Model, Tab};
+use crate::i18n::{fmt, t, Lang, S};
 use crate::logic::{self, Config, Pause};
+use crate::theme::Theme;
 use crate::panel;
 use crate::player::{Player, WM_MEDIA_EVENT};
 use crate::system;
@@ -49,9 +52,14 @@ const TICKS_PER_DAY: u32 = TICKS_PER_MINUTE * 60 * 24;
 const ID_LOG: usize = 21;
 const ID_EXIT: usize = 20;
 
+/// Versao deste programa; o cartao de novidades aparece uma vez por versao.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 struct App {
     window: HWND,
     config: Config,
+    /// Idioma em uso (escolhido ou o do Windows).
+    lang: Lang,
     // A ordem importa: o player e destruido antes da janela.
     player: Option<Player>,
     surface: Option<Surface>,
@@ -80,6 +88,11 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     APP.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.as_mut().map(f)))
 }
 
+/// Idioma atual, para as mensagens que nascem fora do estado do programa.
+fn current_lang() -> Lang {
+    with_app(|a| a.lang).unwrap_or_else(system::system_language)
+}
+
 pub fn message_box(text: &str) {
     unsafe {
         MessageBoxW(None, &HSTRING::from(text), w!("VideoDesk"), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
@@ -105,7 +118,7 @@ impl App {
         }
         if !std::path::Path::new(&self.config.video).is_file() {
             self.close_video();
-            return Err(format!("O vídeo não foi encontrado:\n{}", self.config.video));
+            return Err(fmt(t(self.lang, S::ErrNotFound), &[&self.config.video]));
         }
         if !self.surface.as_ref().is_some_and(Surface::alive) {
             self.surface = None;
@@ -129,7 +142,7 @@ impl App {
             Err(e) => {
                 system::log(&format!("falha ao abrir: 0x{:08X} {}", e.code().0, e.message()));
                 self.close_video();
-                Err(format!("Não foi possível abrir o vídeo.\n\n{}", e.message()))
+                Err(fmt(t(self.lang, S::ErrOpen), &[&e.message()]))
             }
         }
     }
@@ -150,12 +163,7 @@ impl App {
         };
         if reason != self.reason {
             self.reason = reason;
-            let tip = match reason {
-                Some(why) => format!("VideoDesk - pausado: {}", why.label()),
-                None => "VideoDesk - por Ezequiel Schuster".to_string(),
-            };
-            TIP.with(|t| *t.borrow_mut() = tip);
-            unsafe { tray(self.window, NIM_MODIFY) };
+            self.refresh_tip();
         }
         let Some(player) = self.player.as_mut() else { return };
         let should_play = reason.is_none();
@@ -167,6 +175,16 @@ impl App {
             }
             self.playing = should_play;
         }
+    }
+
+    /// Dica do icone perto do relogio, no idioma atual.
+    fn refresh_tip(&self) {
+        let tip = match self.reason {
+            Some(why) => fmt(t(self.lang, S::TipPaused), &[why.label(self.lang)]),
+            None => t(self.lang, S::TipBy).to_string(),
+        };
+        TIP.with(|t| *t.borrow_mut() = tip);
+        unsafe { tray(self.window, NIM_MODIFY) };
     }
 
     /// Reaplica tocar/pausar quando o motor termina de carregar (o autoplay pode ignorar a pausa).
@@ -226,10 +244,15 @@ impl App {
     fn model(&self) -> Model {
         let c = &self.config;
         Model {
-            version: env!("CARGO_PKG_VERSION").to_string(),
+            version: VERSION.to_string(),
+            lang: self.lang,
+            lang_choice: c.lang,
+            theme: c.theme,
+            news: !c.news_off && c.news_seen != VERSION,
+            news_enabled: !c.news_off,
             video: c.video.clone(),
             video_name: logic::file_name(&c.video).to_string(),
-            paused: self.reason.map(|r| r.label().to_string()),
+            paused: self.reason.map(|r| r.label(self.lang).to_string()),
             manual_pause: self.user_paused,
             muted: c.muted,
             volume: c.volume,
@@ -317,14 +340,16 @@ pub fn perform(window: HWND, action: Action) {
     match action {
         Action::Choose => {
             let owner = panel::current().unwrap_or(window);
-            if let Some(path) = keep_playing(window, || system::pick_video(owner)) {
+            let lang = current_lang();
+            if let Some(path) = keep_playing(window, || system::pick_video(owner, lang)) {
                 load(path);
             }
             return;
         }
         Action::PickFolder => {
             let owner = panel::current().unwrap_or(window);
-            if let Some(folder) = keep_playing(window, || system::pick_folder(owner)) {
+            let lang = current_lang();
+            if let Some(folder) = keep_playing(window, || system::pick_folder(owner, lang)) {
                 choose_folder(folder);
             }
             return;
@@ -349,15 +374,42 @@ pub fn perform(window: HWND, action: Action) {
             }
             return;
         }
+        Action::PickColor => {
+            let owner = panel::current().unwrap_or(window);
+            let initial = with_app(|a| a.config.theme.accent).unwrap_or(Theme::default().accent);
+            if let Some(color) = keep_playing(window, || system::pick_color(owner, initial)) {
+                with_app(|a| {
+                    a.config.theme.accent = color;
+                    system::save_config(&a.config);
+                });
+                refresh_panel();
+            }
+            return;
+        }
+        Action::NewsApps => {
+            with_app(|a| {
+                a.config.news_seen = VERSION.to_string();
+                system::save_config(&a.config);
+            });
+            panel::show_tab(window, Tab::Apps);
+            refresh_panel();
+            return;
+        }
         Action::OpenSite => system::open_url(crate::author::SITE),
+        Action::OpenPaypal => system::open_url(PAYPAL_URL),
+        Action::OpenLiguePc => system::open_url(LIGUEPC_URL),
+        Action::OpenJarvis => system::open_url(JARVIS_URL),
+        Action::OpenCreator => system::open_url(CREATOR_GITHUB),
+        // "Conhecer": abre o site e o cartao nao volta mais nesta versao.
+        Action::NewsOpen => system::open_url(LIGUEPC_URL),
         Action::OpenUpdate => {
             if let Some(Some(url)) = with_app(|a| a.new_version.as_ref().map(|v| v.1.clone())) {
                 system::open_url(&url);
             }
         }
         Action::OpenLog => system::open_log(),
-        Action::Gmail => system::open_gmail(),
-        Action::MailApp => system::open_mail_app(),
+        Action::Gmail => system::open_gmail(current_lang()),
+        Action::MailApp => system::open_mail_app(current_lang()),
         Action::GitHubIssue => {
             if let Some(repo) = update::repository() {
                 system::open_url(&format!("https://github.com/{repo}/issues/new"));
@@ -389,6 +441,20 @@ pub fn perform(window: HWND, action: Action) {
             Action::Rotate(minutes) => {
                 a.config.rotate_min = minutes;
                 a.rotate_ticks = 0;
+            }
+            Action::SetLang(choice) => {
+                a.config.lang = choice;
+                a.lang = choice.unwrap_or_else(system::system_language);
+                a.refresh_tip();
+            }
+            Action::SetTheme(mode) => a.config.theme.mode = mode,
+            Action::SetAccent(color) => a.config.theme.accent = color,
+            Action::ResetColors => a.config.theme = Theme::default(),
+            Action::ToggleNews => a.config.news_off = !a.config.news_off,
+            Action::NewsOpen | Action::NewsClose => a.config.news_seen = VERSION.to_string(),
+            Action::NewsNever => {
+                a.config.news_seen = VERSION.to_string();
+                a.config.news_off = true;
             }
             Action::ToggleCovered => a.config.pause_covered = !a.config.pause_covered,
             Action::ToggleBattery => a.config.pause_battery = !a.config.pause_battery,
@@ -422,7 +488,7 @@ pub fn perform(window: HWND, action: Action) {
 fn choose_folder(folder: String) {
     let files = system::list_media(&folder);
     if files.is_empty() {
-        message_box("Essa pasta não tem vídeos nem GIFs.");
+        message_box(t(current_lang(), S::ErrFolderEmpty));
         return;
     }
     let first = with_app(|a| {
@@ -466,7 +532,7 @@ unsafe fn tray(window: HWND, action: NOTIFY_ICON_MESSAGE) {
 }
 
 /// Aviso do Windows perto do relogio; clicar nele abre o painel com o botao de baixar.
-unsafe fn notify_update(window: HWND, version: &str) {
+unsafe fn notify_update(window: HWND, version: &str, lang: Lang) {
     let mut data = NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: window,
@@ -475,8 +541,8 @@ unsafe fn notify_update(window: HWND, version: &str) {
         dwInfoFlags: NIIF_INFO,
         ..Default::default()
     };
-    let title = "VideoDesk tem versão nova".encode_utf16();
-    let text = format!("A versão {version} já pode ser baixada. Clique para abrir.");
+    let title = t(lang, S::NotifyTitle).encode_utf16();
+    let text = fmt(t(lang, S::NotifyText), &[version]);
     for (slot, c) in data.szInfoTitle.iter_mut().take(63).zip(title) {
         *slot = c;
     }
@@ -488,13 +554,14 @@ unsafe fn notify_update(window: HWND, version: &str) {
 
 unsafe fn show_menu(window: HWND) {
     // Copia o estado antes: o menu abre um laco de mensagens proprio.
-    let Some((paused, muted, has_video, has_folder)) = with_app(|a| {
-        (a.user_paused, a.config.muted, a.player.is_some(), !a.config.folder.is_empty())
+    let Some((paused, muted, has_video, has_folder, lang)) = with_app(|a| {
+        (a.user_paused, a.config.muted, a.player.is_some(), !a.config.folder.is_empty(), a.lang)
     }) else {
         return;
     };
     let Ok(menu) = CreatePopupMenu() else { return };
-    let item = |id: usize, text: PCWSTR, checked: bool, enabled: bool| {
+    let item = |id: usize, key: S, checked: bool, enabled: bool| {
+        let text = HSTRING::from(t(lang, key));
         let mut flags = MF_STRING;
         if checked {
             flags |= MF_CHECKED;
@@ -502,18 +569,18 @@ unsafe fn show_menu(window: HWND) {
         if !enabled {
             flags |= MF_GRAYED;
         }
-        let _ = AppendMenuW(menu, flags, id, text);
+        let _ = AppendMenuW(menu, flags, id, PCWSTR(text.as_ptr()));
     };
-    item(ID_PANEL, w!("Abrir o VideoDesk"), false, true);
+    item(ID_PANEL, S::MenuOpen, false, true);
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-    item(ID_OPEN, w!("Escolher vídeo..."), false, true);
-    item(ID_PAUSE, if paused { w!("Continuar") } else { w!("Pausar") }, false, has_video);
-    item(ID_NEXT, w!("Próximo vídeo da pasta"), false, has_folder);
-    item(ID_SOUND, w!("Som ligado"), !muted, true);
+    item(ID_OPEN, S::MenuChoose, false, true);
+    item(ID_PAUSE, if paused { S::MenuResume } else { S::MenuPause }, false, has_video);
+    item(ID_NEXT, S::MenuNext, false, has_folder);
+    item(ID_SOUND, S::MenuSound, !muted, true);
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-    item(ID_CONTACT, w!("Relatar problema ou sugerir..."), false, true);
-    item(ID_LOG, w!("Abrir diagnóstico"), false, true);
-    item(ID_EXIT, w!("Sair"), false, true);
+    item(ID_CONTACT, S::MenuContact, false, true);
+    item(ID_LOG, S::MenuLog, false, true);
+    item(ID_EXIT, S::MenuExit, false, true);
     let _ = SetMenuDefaultItem(menu, ID_PANEL as u32, 0);
 
     let mut point = POINT::default();
@@ -608,7 +675,7 @@ unsafe extern "system" fn control_proc(window: HWND, msg: u32, wparam: WPARAM, l
             let text = Box::from_raw(lparam.0 as *mut String);
             let Some(repo) = update::repository() else { return LRESULT(0) };
             let prefix = format!("https://github.com/{repo}/");
-            if let Some(found) = logic::parse_update(&text, env!("CARGO_PKG_VERSION"), &prefix) {
+            if let Some(found) = logic::parse_update(&text, VERSION, &prefix) {
                 let version = found.0.clone();
                 // Avisa uma unica vez por versao.
                 let first_time = with_app(|a| {
@@ -619,7 +686,7 @@ unsafe extern "system" fn control_proc(window: HWND, msg: u32, wparam: WPARAM, l
                     new
                 });
                 if first_time == Some(true) {
-                    notify_update(window, &version);
+                    notify_update(window, &version, current_lang());
                     refresh_panel();
                 }
             }
@@ -639,10 +706,7 @@ unsafe extern "system" fn control_proc(window: HWND, msg: u32, wparam: WPARAM, l
                 if silent == Some(true) {
                     system::log("sem faixa de video decodificavel");
                     with_app(App::close_video);
-                    message_box(
-                        "O Windows não conseguiu decodificar a imagem deste vídeo.\n\n\
-                         Use um MP4 com codec H.264.",
-                    );
+                    message_box(t(current_lang(), S::ErrNoDecode));
                 }
             } else if event == MF_MEDIA_ENGINE_EVENT_CANPLAY.0 {
                 with_app(App::apply_state);
@@ -656,12 +720,7 @@ unsafe extern "system" fn control_proc(window: HWND, msg: u32, wparam: WPARAM, l
                     current
                 });
                 if current == Some(true) {
-                    message_box(&format!(
-                        "Este vídeo não pôde ser reproduzido (código 0x{:08X}).\n\n\
-                         Use um arquivo MP4 com codec H.264. Vídeos H.265/HEVC precisam da extensão \
-                         HEVC da Microsoft Store.",
-                        lparam.0 as u32
-                    ));
+                    message_box(&fmt(t(current_lang(), S::ErrPlay), &[&format!("{:08X}", lparam.0 as u32)]));
                 }
             }
             LRESULT(0)
@@ -779,10 +838,7 @@ pub fn run() {
             return;
         }
         if MFStartup(MF_VERSION, MFSTARTUP_FULL).is_err() {
-            message_box(
-                "O recurso de mídia do Windows não está disponível.\n\n\
-                 Nas edições N do Windows, instale o \"Media Feature Pack\" em Recursos opcionais.",
-            );
+            message_box(t(system::system_language(), S::ErrNoMedia));
             return;
         }
 
@@ -804,13 +860,28 @@ pub fn run() {
         };
 
         let mut config = system::load_config();
+        let lang = config.lang.unwrap_or_else(system::system_language);
         if let Some(path) = argument {
             config.video = path;
+        }
+        // Primeira execucao sem video escolhido: usa o video que vem com o programa.
+        if config.fresh && config.video.is_empty() {
+            if let Some(path) = system::install_default_video() {
+                config.video = path;
+            }
         }
         // Quem vem de uma versao anterior ja entra com o video atual na lista.
         if !config.video.is_empty() {
             let video = config.video.clone();
             logic::push_recent(&mut config.recents, &video);
+        }
+        // Primeira execucao: "Iniciar com o Windows" ja vem ligado (a pessoa pode desligar no painel)
+        // e o cartao de novidades fica para as proximas atualizacoes.
+        if config.fresh {
+            system::set_autostart(true);
+            config.autostart_exe = system::current_exe();
+            config.news_seen = VERSION.to_string();
+            system::log("primeira execucao: inicio com o Windows ligado por padrao");
         }
         // Se o programa mudou de pasta (instalacao), o inicio automatico passa a apontar para ca.
         let autostart = system::autostart_enabled();
@@ -825,6 +896,7 @@ pub fn run() {
             *a.borrow_mut() = Some(App {
                 window,
                 config,
+                lang,
                 player: None,
                 surface: None,
                 generation: 0,
@@ -842,6 +914,7 @@ pub fn run() {
             })
         });
 
+        with_app(|a| a.refresh_tip());
         tray(window, NIM_ADD);
         let _ = WTSRegisterSessionNotification(window, NOTIFY_FOR_THIS_SESSION);
         let _ = RegisterPowerSettingNotification(

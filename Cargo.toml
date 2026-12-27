@@ -1,6 +1,6 @@
 [package]
 name = "videodesk"
-version = "1.5.0"
+version = "1.6.0"
 authors = ["Ezequiel Schuster"]
 edition = "2021"
 description = "Video animado na area de trabalho do Windows 10 e 11"
@@ -22,6 +22,7 @@ features = [
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
+    "Win32_Globalization",
     "Win32_Graphics_Imaging",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_SystemInformation",

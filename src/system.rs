@@ -15,7 +15,10 @@ use windows::Win32::System::Registry::*;
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::Controls::Dialogs::*;
 
+use windows::Win32::Globalization::GetUserDefaultLocaleName;
+
 use crate::author::EMAIL;
+use crate::i18n::{fmt, t, Lang, S};
 use crate::logic::{encode_url, is_media, task_xml, Config};
 
 const RUN_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
@@ -25,11 +28,34 @@ fn config_path() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("APPDATA")?).join("VideoDesk").join("config.txt"))
 }
 
+/// Sem arquivo de configuracao e a primeira execucao: `fresh` fica verdadeiro.
 pub fn load_config() -> Config {
-    config_path()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .map(|t| Config::parse(&t))
-        .unwrap_or_default()
+    match config_path().and_then(|p| std::fs::read_to_string(p).ok()) {
+        Some(text) => Config::parse(&text),
+        None => Config { fresh: true, ..Config::default() },
+    }
+}
+
+/// Grava o video que vem dentro do programa em `%APPDATA%\VideoDesk\padrao.mp4` e devolve o caminho.
+/// O Media Foundation precisa de um arquivo; refaz a copia se ela sumiu ou foi alterada.
+pub fn install_default_video() -> Option<String> {
+    let path = config_path()?.with_file_name("padrao.mp4");
+    let ok = std::fs::metadata(&path).is_ok_and(|m| m.len() == crate::author::DEFAULT_VIDEO.len() as u64);
+    if !ok {
+        std::fs::create_dir_all(path.parent()?).ok()?;
+        std::fs::write(&path, crate::author::DEFAULT_VIDEO).ok()?;
+    }
+    Some(path.to_string_lossy().into_owned())
+}
+
+/// Idioma do Windows ("pt-BR" vira portugues; idioma sem traducao vira ingles).
+pub fn system_language() -> Lang {
+    let mut buffer = [0u16; 85];
+    let len = unsafe { GetUserDefaultLocaleName(&mut buffer) };
+    if len <= 1 {
+        return Lang::En;
+    }
+    Lang::from_locale(&String::from_utf16_lossy(&buffer[..len as usize - 1]))
 }
 
 pub fn save_config(config: &Config) {
@@ -148,33 +174,30 @@ pub fn open_log() {
     }
 }
 
-fn message_parts() -> (String, String) {
-    let subject = format!("VideoDesk {} - bug ou sugest\u{e3}o", env!("CARGO_PKG_VERSION"));
-    let body = format!(
-        "Escreva aqui o problema ou a ideia:\r\n\r\n\r\nVers\u{e3}o: {}\r\nWindows build: {}\r\n",
-        env!("CARGO_PKG_VERSION"),
-        windows_build()
-    );
+fn message_parts(lang: Lang) -> (String, String) {
+    let version = env!("CARGO_PKG_VERSION");
+    let subject = fmt(t(lang, S::MailSubject), &[version]);
+    let body = fmt(t(lang, S::MailBody), &[version, &windows_build()]);
     (encode_url(&subject), encode_url(&body))
 }
 
-pub fn open_gmail() {
-    let (subject, body) = message_parts();
+pub fn open_gmail(lang: Lang) {
+    let (subject, body) = message_parts(lang);
     open_url(&format!("https://mail.google.com/mail/?view=cm&fs=1&to={EMAIL}&su={subject}&body={body}"));
 }
 
-pub fn open_mail_app() {
-    let (subject, body) = message_parts();
+pub fn open_mail_app(lang: Lang) {
+    let (subject, body) = message_parts(lang);
     open_url(&format!("mailto:{EMAIL}?subject={subject}&body={body}"));
 }
 
 /// Janela do Windows para escolher uma pasta.
-pub fn pick_folder(owner: HWND) -> Option<String> {
+pub fn pick_folder(owner: HWND, lang: Lang) -> Option<String> {
     unsafe {
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
         let options = dialog.GetOptions().ok()?;
         dialog.SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).ok()?;
-        dialog.SetTitle(w!("Pasta com os vídeos da troca automática")).ok()?;
+        dialog.SetTitle(&HSTRING::from(t(lang, S::DlgFolder))).ok()?;
         dialog.Show(Some(owner)).ok()?;
         let name = dialog.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
         let folder = name.to_string().ok();
@@ -188,10 +211,13 @@ pub fn on_battery() -> bool {
     unsafe { GetSystemPowerStatus(&mut status).is_ok() && status.ACLineStatus == 0 }
 }
 
-pub fn pick_video(owner: HWND) -> Option<String> {
-    let filter: HSTRING = HSTRING::from(
-        "Vídeos e GIFs (mp4, gif, m4v, mov, wmv, avi, mkv, webm)\0*.mp4;*.gif;*.m4v;*.mov;*.wmv;*.avi;*.mkv;*.webm\0Todos os arquivos\0*.*\0\0",
-    );
+pub fn pick_video(owner: HWND, lang: Lang) -> Option<String> {
+    let filter: HSTRING = HSTRING::from(format!(
+        "{}\0*.mp4;*.gif;*.m4v;*.mov;*.wmv;*.avi;*.mkv;*.webm\0{}\0*.*\0\0",
+        t(lang, S::FilterVideos),
+        t(lang, S::FilterAll)
+    ));
+    let title = HSTRING::from(t(lang, S::DlgVideo));
     let mut file = vec![0u16; 32768];
     let mut dialog = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
@@ -199,7 +225,7 @@ pub fn pick_video(owner: HWND) -> Option<String> {
         lpstrFilter: PCWSTR(filter.as_ptr()),
         lpstrFile: PWSTR(file.as_mut_ptr()),
         nMaxFile: file.len() as u32,
-        lpstrTitle: w!("Escolha o vídeo da área de trabalho"),
+        lpstrTitle: PCWSTR(title.as_ptr()),
         Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER,
         ..Default::default()
     };
@@ -256,4 +282,23 @@ fn windows_build() -> String {
         return "desconhecido".into();
     }
     String::from_utf16_lossy(&buffer).trim_end_matches('\0').to_string()
+}
+
+/// Seletor de cores do Windows. Recebe e devolve 0xRRGGBB.
+pub fn pick_color(owner: HWND, initial: u32) -> Option<u32> {
+    let bgr = |c: u32| COLORREF((c >> 16) | (c & 0xFF00) | ((c & 0xFF) << 16));
+    let mut custom = [COLORREF(0x00FF_FFFF); 16];
+    let mut dialog = CHOOSECOLORW {
+        lStructSize: size_of::<CHOOSECOLORW>() as u32,
+        hwndOwner: owner,
+        rgbResult: bgr(initial),
+        lpCustColors: custom.as_mut_ptr(),
+        Flags: CC_RGBINIT | CC_FULLOPEN | CC_ANYCOLOR,
+        ..Default::default()
+    };
+    if !unsafe { ChooseColorW(&mut dialog) }.as_bool() {
+        return None;
+    }
+    let c = dialog.rgbResult.0;
+    Some(((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF))
 }

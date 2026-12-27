@@ -1,5 +1,8 @@
 //! Regras puras (sem API do Windows), testaveis em qualquer sistema.
 
+use crate::i18n::{t, Lang, S};
+use crate::theme::{parse_hex, Mode, Theme};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fit {
     /// Preenche a tela inteira, cortando as sobras.
@@ -137,14 +140,17 @@ pub enum Pause {
 }
 
 impl Pause {
-    pub fn label(self) -> &'static str {
-        match self {
-            Pause::Manual => "por voc\u{ea}",
-            Pause::Locked => "tela bloqueada",
-            Pause::DisplayOff => "monitor desligado",
-            Pause::Battery => "na bateria",
-            Pause::Covered => "janela maximizada",
-        }
+    pub fn label(self, lang: Lang) -> &'static str {
+        t(
+            lang,
+            match self {
+                Pause::Manual => S::PauseManual,
+                Pause::Locked => S::PauseLocked,
+                Pause::DisplayOff => S::PauseDisplayOff,
+                Pause::Battery => S::PauseBattery,
+                Pause::Covered => S::PauseCovered,
+            },
+        )
     }
 }
 
@@ -238,6 +244,15 @@ pub struct Config {
     pub check_updates: bool,
     /// Caminho do programa registrado para iniciar com o Windows.
     pub autostart_exe: String,
+    /// `None` = automatico (idioma do Windows).
+    pub lang: Option<Lang>,
+    pub theme: Theme,
+    /// Nao mostrar o cartao de novidades do criador.
+    pub news_off: bool,
+    /// Ultima versao cujo cartao de novidades ja foi visto.
+    pub news_seen: String,
+    /// Primeira execucao (nao havia arquivo de configuracao). Nao e gravado.
+    pub fresh: bool,
 }
 
 impl Default for Config {
@@ -254,6 +269,11 @@ impl Default for Config {
             rotate_min: 0,
             check_updates: true,
             autostart_exe: String::new(),
+            lang: None,
+            theme: Theme::default(),
+            news_off: false,
+            news_seen: String::new(),
+            fresh: false,
         }
     }
 }
@@ -282,6 +302,11 @@ impl Config {
                 "troca_min" => c.rotate_min = value.trim().parse().unwrap_or(0).min(1440),
                 "avisar_versao" => c.check_updates = on,
                 "inicio_exe" => c.autostart_exe = value.trim().to_string(),
+                "idioma" => c.lang = Lang::from_code(value),
+                "tema" => c.theme.mode = Mode::from_key(value),
+                "cor" => c.theme.accent = parse_hex(value).unwrap_or(c.theme.accent),
+                "novidades_off" => c.news_off = on,
+                "novidades_visto" => c.news_seen = value.trim().to_string(),
                 _ => {}
             }
         }
@@ -301,6 +326,14 @@ impl Config {
         text += &format!(
             "volume={}\npasta={}\ntroca_min={}\navisar_versao={}\ninicio_exe={}\n",
             self.volume, self.folder, self.rotate_min, self.check_updates as u8, self.autostart_exe
+        );
+        text += &format!(
+            "idioma={}\ntema={}\ncor={:06X}\nnovidades_off={}\nnovidades_visto={}\n",
+            self.lang.map_or("auto", Lang::code),
+            self.theme.mode.key(),
+            self.theme.accent,
+            self.news_off as u8,
+            self.news_seen
         );
         for recent in &self.recents {
             text += &format!("recente={recent}\n");
@@ -359,6 +392,11 @@ mod tests {
             rotate_min: 15,
             check_updates: false,
             autostart_exe: r"C:\VideoDesk.exe".into(),
+            lang: Some(Lang::De),
+            theme: Theme { mode: Mode::Light, accent: 0xFF8A3D },
+            news_off: true,
+            news_seen: "1.6.0".into(),
+            fresh: false,
         };
         assert_eq!(Config::parse(&c.serialize()), c);
     }
@@ -414,6 +452,38 @@ mod tests {
         assert_eq!(pause_reason(true, false, false, true, true), Some(Pause::Manual));
         assert_eq!(pause_reason(false, false, false, false, true), Some(Pause::Covered));
         assert_eq!(pause_reason(false, false, false, false, false), None);
+    }
+
+    #[test]
+    fn pause_reasons_are_translated() {
+        assert_eq!(Pause::Battery.label(Lang::Pt), "na bateria");
+        assert_eq!(Pause::Battery.label(Lang::En), "on battery");
+    }
+
+    #[test]
+    fn old_config_without_new_keys_keeps_defaults() {
+        let c = Config::parse("video=C:\\a.mp4\nmudo=0\n");
+        assert_eq!((c.lang, c.theme, c.news_off), (None, Theme::default(), false));
+        assert!(!c.fresh);
+    }
+
+    #[test]
+    fn bad_theme_values_fall_back() {
+        let c = Config::parse("idioma=klingon\ntema=rosa\ncor=xyz\n");
+        assert_eq!((c.lang, c.theme), (None, Theme::default()));
+    }
+
+    /// Cada atualizacao precisa mexer nos quatro lugares; este teste nao deixa esquecer nenhum.
+    #[test]
+    fn version_is_the_same_everywhere_and_in_the_changelog() {
+        let v = env!("CARGO_PKG_VERSION");
+        let lock = include_str!("../Cargo.lock");
+        let after = lock.split("name = \"videodesk\"").nth(1).expect("videodesk no Cargo.lock");
+        assert!(after.lines().nth(1).unwrap().contains(&format!("\"{v}\"")), "Cargo.lock fora de sincronia");
+        let nsi = include_str!("../installer/videodesk.nsi");
+        assert!(nsi.contains(&format!("!define VERSION \"{v}\"")), "videodesk.nsi fora de sincronia");
+        let log = include_str!("../CHANGELOG.md");
+        assert!(log.contains(&format!("## [{v}]")), "CHANGELOG.md sem a versao {v}");
     }
 
     #[test]

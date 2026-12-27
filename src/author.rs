@@ -1,4 +1,4 @@
-//! Dados do autor. O QR foi extraido da imagem do Banco Inter e conferido por leitura.
+//! Dados do autor. O QR do PIX foi extraido da imagem do Banco Inter e conferido por leitura.
 
 pub const AUTHOR: &str = "Ezequiel Schuster";
 pub const EMAIL: &str = "te1cnico@gmail.com";
@@ -54,3 +54,60 @@ pub const PIX_QR: [&str; 45] = [
     "100000101010111001111000101001100110100000100",
     "111111101001000010100101110001110110111101010",
 ];
+
+/// Link de doacao pelo PayPal (o mesmo QR que o PayPal gerou para o autor).
+pub const PAYPAL_URL: &str = "https://www.paypal.com/qrcodes/p2pqrc/PBJX3EJMY9RBL";
+/// Mostrado no painel, sem o "https://".
+pub const PAYPAL_SHORT: &str = "paypal.com/qrcodes/p2pqrc/PBJX3EJMY9RBL";
+
+/// Outros projetos do criador.
+pub const LIGUEPC_URL: &str = "https://poweron-rho.vercel.app";
+pub const JARVIS_URL: &str = "https://github.com/te1cnico/jarvis";
+pub const CREATOR_GITHUB: &str = "https://github.com/te1cnico";
+
+/// QR do PayPal: 29 x 29 modulos, '1' = preto. Gerado a partir do link acima e conferido por leitura.
+pub const PAYPAL_QR: [&str; 29] = [
+    "11111110001101100010101111111",
+    "10000010001011000100101000001",
+    "10111010010110100000101011101",
+    "10111010101011100101101011101",
+    "10111010110001001001101011101",
+    "10000010000011101010101000001",
+    "11111110101010101010101111111",
+    "00000000000110100001100000000",
+    "11000111010000111101000011000",
+    "11000100011000010001010110110",
+    "00111110001000010110110000000",
+    "10000100110010000011000101000",
+    "10101110110001010001101100001",
+    "10111000110110011011101010011",
+    "10011010110001010110010101100",
+    "11010000111010111001011110101",
+    "01100110000100111101000101100",
+    "10010100110001010111011110111",
+    "11000011011100111001110001001",
+    "10101001011000000000110110000",
+    "10001010000110111101111110111",
+    "00000000111001010010100011000",
+    "11111110111010011001101011100",
+    "10000010110110011011100010011",
+    "10111010000010101001111111011",
+    "10111010010000110011010101111",
+    "10111010010001011000001111110",
+    "10000010101000011000001101101",
+    "11111110110010111101010111100",
+];
+
+/// Video que vem junto com o programa (olhos animados, H.264, 5 s em laco). Usado na primeira execucao.
+pub const DEFAULT_VIDEO: &[u8] = include_bytes!("../res/padrao.mp4");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_video_is_a_small_mp4() {
+        assert_eq!(&DEFAULT_VIDEO[4..8], b"ftyp", "padrao.mp4 nao e um MP4");
+        assert!(DEFAULT_VIDEO.len() < 3_000_000, "video padrao grande demais para ir dentro do programa");
+    }
+}
