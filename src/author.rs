@@ -106,10 +106,9 @@ pub const BUNDLED_VIDEOS: [(&str, &[u8]); 6] = [
     ("padrao.mp4", DEFAULT_VIDEO),
     ("capuz-amarelo.mp4", include_bytes!("../res/capuz-amarelo.mp4")),
     ("capuz-branco.mp4", include_bytes!("../res/capuz-branco.mp4")),
-    ("luffy.mp4", include_bytes!("../res/luffy.mp4")),
+    ("mulher.mp4", include_bytes!("../res/mulher.mp4")),
     ("coelho-verde.mp4", include_bytes!("../res/coelho-verde.mp4")),
     ("samurai.mp4", include_bytes!("../res/samurai.mp4")),
-    ("hinatas.mp4", include_bytes!("../res/hinatas.mp4")),
 ];
 
 #[cfg(test)]
