@@ -4,6 +4,22 @@ Cada atualização é registrada aqui. Para publicar uma versão nova, siga os p
 **Publicar uma versão nova** no `LEIA-ME.md`. O teste automático confere que a versão do
 `Cargo.toml`, do `Cargo.lock`, do `installer/videodesk.nsi` e deste arquivo é a mesma.
 
+## [1.6.2] - 2026-12-29
+
+**SUMMARY para o GitHub Desktop:** `v1.6.2: troca automática corrigida, 5 vídeos de amostra e dica 16:9`
+
+### Corrigido
+- **Troca automática parada no primeiro vídeo:** o tempo só contava com o vídeo tocando e congelava com uma janela maximizada. Agora o relógio conta o tempo real; se o vídeo estiver escondido na hora, a troca acontece quando ele voltar a aparecer. A pausa feita por você continua parando o relógio.
+- **Escolher pasta:** todos os vídeos da pasta agora aparecem na lista **Meus vídeos**, de uma vez.
+- **Troca automática sem pasta:** alterna os vídeos da lista **Meus vídeos**.
+
+### Novo
+- **5 vídeos de amostra** já na lista **Meus vídeos** (também para quem atualiza). A lista guarda até 100 itens e rola com a roda do mouse ou pelas setas.
+- **Ajuste na tela** (no Painel e na aba Ajustes): dica do formato ideal (16:9) e link para https://motionbgs.com.
+
+### Mudou
+- **Pausar com janela maximizada** agora vem desligado, inclusive para quem atualiza. Dá para ligar em **Opções**.
+
 ## [1.6.1] - 2026-12-27
 
 **SUMMARY para o GitHub Desktop:** `v1.6.1: aviso de atualização sem reiniciar e imagem real no README`

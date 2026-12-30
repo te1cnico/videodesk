@@ -6,9 +6,9 @@ Coloque um **vídeo MP4 ou um GIF** atrás dos ícones da área de trabalho. Lev
 
 ## [⬇ Baixar o VideoDesk para Windows](../../releases/latest/download/VideoDesk-Setup.exe)
 
-![Ilustração do painel do VideoDesk](docs/painel.png)
+![Ilustração do painel do VideoDesk](docs/painel-1.6.2.png)
 
-*Ilustração do painel; as fontes podem variar um pouco no seu Windows.*
+*Ilustração do painel da versão 1.6.2; as fontes podem variar um pouco no seu Windows.*
 
 <details>
 <summary>Ver mais telas (Ajustes, Apps e Apoiar)</summary>
@@ -23,12 +23,12 @@ Coloque um **vídeo MP4 ou um GIF** atrás dos ícones da área de trabalho. Lev
 
 - Vídeo ou GIF como papel de parede, atrás dos ícones
 - Várias telas: o mesmo vídeo aparece em cada monitor
-- Preencher, mostrar inteiro ou esticar
+- Preencher, mostrar inteiro ou esticar (o ideal é vídeo 16:9, sem cortes nem bordas pretas)
 - Som opcional com controle de volume (vem desligado)
-- Lista dos seus últimos vídeos
+- Lista **Meus vídeos** com até 100 itens
 - Troca automática entre os vídeos de uma pasta (5, 15, 30 ou 60 minutos)
-- Pausa sozinho com janela maximizada ou jogo, tela bloqueada, monitor desligado ou na bateria
-- Já vem com um vídeo de exemplo (olhos animados) para você ver funcionando na primeira vez
+- Pausa sozinho com tela bloqueada, monitor desligado ou na bateria; pausar com janela maximizada é opcional (vem desligado)
+- Já vem com 6 vídeos de exemplo na lista
 - Inicia junto com o Windows (já vem marcado na primeira vez; dá para desligar)
 - Avisa quando há versão nova
 - **Português, English, Español, Français e Deutsch** (usa o idioma do Windows; troque em **Ajustes**)
@@ -49,6 +49,10 @@ Não precisa de senha de administrador.
 2. Minimize as janelas (`Win + D`) para ver o resultado.
 3. O **Iniciar com o Windows** já vem marcado, para o vídeo voltar depois de reiniciar. Desmarque se preferir.
 4. Em **Ajustes** você troca o idioma, o tema e a cor.
+5. Na **Troca automática**, clique em **Escolher pasta** e em **Selecionar pasta**: todos os vídeos dela entram em **Meus vídeos** e se revezam.
+   Sem pasta, a troca usa a própria lista **Meus vídeos**.
+
+Mais vídeos: https://motionbgs.com (confira os termos de uso de cada vídeo).
 
 Um clique no ícone perto do relógio abre o painel. O botão direito abre o menu rápido.
 No Windows 11 o ícone pode estar dentro da setinha `^`.

@@ -17,7 +17,7 @@ use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::author::{CREATOR_GITHUB, JARVIS_URL, PAYPAL_URL, LIGUEPC_URL};
+use crate::author::{BUNDLED_VIDEOS, CREATOR_GITHUB, JARVIS_URL, PAYPAL_URL, LIGUEPC_URL};
 use crate::desktop::{self, Surface};
 use crate::hud::{Action, Model, Tab};
 use crate::i18n::{fmt, t, Lang, S};
@@ -38,6 +38,7 @@ const CONTROL_CLASS: PCWSTR = w!("VideoDeskControl");
 const COPY_OPEN: usize = 0x5644;
 const TIMER_WATCH: usize = 1;
 const TIMER_MODAL: usize = 2;
+const MOTIONBGS_URL: &str = "https://motionbgs.com";
 /// O temporizador de verificacao dispara duas vezes por segundo.
 const TICKS_PER_MINUTE: u32 = 120;
 
@@ -91,7 +92,7 @@ struct App {
     pending: bool,
     taskbar_created: u32,
     autostart: bool,
-    rotate_ticks: u32,
+    rotate: logic::RotateClock,
     new_version: Option<(String, String)>,
     update_ticks: u32,
 }
@@ -242,9 +243,10 @@ impl App {
             self.open_video()?;
         }
         self.update_state();
-        if self.playing && self.config.rotate_min > 0 && !self.config.folder.is_empty() {
-            self.rotate_ticks += 1;
-            if self.rotate_ticks >= self.config.rotate_min * TICKS_PER_MINUTE {
+        {
+            let now = unsafe { GetTickCount64() };
+            let visible = self.reason.is_none();
+            if self.rotate.tick(now, self.config.rotate_min, self.user_paused, visible) {
                 return Ok(self.next_video());
             }
         }
@@ -252,8 +254,11 @@ impl App {
     }
 
     fn next_video(&mut self) -> Option<String> {
-        self.rotate_ticks = 0;
-        let files = system::list_media(&self.config.folder);
+        self.rotate.reset();
+        let mut files = system::list_media(&self.config.folder);
+        if files.is_empty() {
+            files = self.config.recents.iter().filter(|p| std::path::Path::new(p).is_file()).cloned().collect();
+        }
         logic::next_after(&files, &self.config.video)
             .filter(|next| !next.eq_ignore_ascii_case(&self.config.video))
             .cloned()
@@ -326,7 +331,7 @@ pub fn load(path: String) {
         logic::push_recent(&mut a.config.recents, &path);
         a.config.video = path;
         a.user_paused = false;
-        a.rotate_ticks = 0;
+        a.rotate.reset();
         system::save_config(&a.config);
         a.open_video()
     });
@@ -414,6 +419,7 @@ pub fn perform(window: HWND, action: Action) {
             return;
         }
         Action::OpenSite => system::open_url(crate::author::SITE),
+        Action::OpenMotionBgs => system::open_url(MOTIONBGS_URL),
         Action::OpenPaypal => system::open_url(PAYPAL_URL),
         Action::OpenLiguePc => system::open_url(LIGUEPC_URL),
         Action::OpenJarvis => system::open_url(JARVIS_URL),
@@ -456,9 +462,13 @@ pub fn perform(window: HWND, action: Action) {
                     a.config.recents.remove(i);
                 }
             }
+            Action::ForgetFolder => {
+                a.config.folder.clear();
+                a.rotate.reset();
+            }
             Action::Rotate(minutes) => {
                 a.config.rotate_min = minutes;
-                a.rotate_ticks = 0;
+                a.rotate.reset();
             }
             Action::SetLang(choice) => {
                 a.config.lang = choice;
@@ -503,6 +513,7 @@ pub fn perform(window: HWND, action: Action) {
     refresh_panel();
 }
 
+/// Todos os videos da pasta entram em "Meus videos" e passam a se revezar.
 fn choose_folder(folder: String) {
     let files = system::list_media(&folder);
     if files.is_empty() {
@@ -510,11 +521,12 @@ fn choose_folder(folder: String) {
         return;
     }
     let first = with_app(|a| {
+        logic::add_folder(&mut a.config.recents, &files);
         a.config.folder = folder;
         if a.config.rotate_min == 0 {
             a.config.rotate_min = 15;
         }
-        a.rotate_ticks = 0;
+        a.rotate.reset();
         system::save_config(&a.config);
         // Mantem o video atual se ele ja for da pasta.
         (!files.iter().any(|f| f.eq_ignore_ascii_case(&a.config.video))).then(|| files[0].clone())
@@ -573,7 +585,8 @@ unsafe fn notify_update(window: HWND, version: &str, lang: Lang) {
 unsafe fn show_menu(window: HWND) {
     // Copia o estado antes: o menu abre um laco de mensagens proprio.
     let Some((paused, muted, has_video, has_folder, lang)) = with_app(|a| {
-        (a.user_paused, a.config.muted, a.player.is_some(), !a.config.folder.is_empty(), a.lang)
+        let can_next = !a.config.folder.is_empty() || a.config.recents.len() > 1;
+        (a.user_paused, a.config.muted, a.player.is_some(), can_next, a.lang)
     }) else {
         return;
     };
@@ -886,16 +899,26 @@ pub fn run() {
         if let Some(path) = argument {
             config.video = path;
         }
-        // Primeira execucao sem video escolhido: usa o video que vem com o programa.
+        // Grava (ou repoe) os videos que vem dentro do programa. O primeiro e o padrao.
+        let bundled: Vec<String> = BUNDLED_VIDEOS
+            .iter()
+            .filter_map(|(name, bytes)| system::install_video(name, bytes))
+            .collect();
+        // Primeira execucao sem video escolhido: usa o video padrao.
         if config.fresh && config.video.is_empty() {
-            if let Some(path) = system::install_default_video() {
-                config.video = path;
+            if let Some(path) = bundled.first() {
+                config.video = path.clone();
             }
         }
         // Quem vem de uma versao anterior ja entra com o video atual na lista.
         if !config.video.is_empty() {
             let video = config.video.clone();
             logic::push_recent(&mut config.recents, &video);
+        }
+        // Uma unica vez (instalacao nova ou atualizacao): as amostras entram em "Meus videos".
+        if !config.samples_added && bundled.len() == BUNDLED_VIDEOS.len() {
+            logic::add_missing(&mut config.recents, &bundled);
+            config.samples_added = true;
         }
         // Primeira execucao: "Iniciar com o Windows" ja vem ligado (a pessoa pode desligar no painel)
         // e o cartao de novidades fica para as proximas atualizacoes.
@@ -930,7 +953,7 @@ pub fn run() {
                 pending: false,
                 taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
                 autostart,
-                rotate_ticks: 0,
+                rotate: logic::RotateClock::default(),
                 new_version: None,
                 update_ticks: 0,
             })

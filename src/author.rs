@@ -101,6 +101,17 @@ pub const PAYPAL_QR: [&str; 29] = [
 /// Video que vem junto com o programa (olhos animados, H.264, 5 s em laco). Usado na primeira execucao.
 pub const DEFAULT_VIDEO: &[u8] = include_bytes!("../res/padrao.mp4");
 
+/// Videos que vao para %APPDATA% e entram em "Meus videos". O primeiro e o padrao.
+pub const BUNDLED_VIDEOS: [(&str, &[u8]); 6] = [
+    ("padrao.mp4", DEFAULT_VIDEO),
+    ("capuz-amarelo.mp4", include_bytes!("../res/capuz-amarelo.mp4")),
+    ("capuz-branco.mp4", include_bytes!("../res/capuz-branco.mp4")),
+    ("luffy.mp4", include_bytes!("../res/luffy.mp4")),
+    ("coelho-verde.mp4", include_bytes!("../res/coelho-verde.mp4")),
+    ("samurai.mp4", include_bytes!("../res/samurai.mp4")),
+    ("hinatas.mp4", include_bytes!("../res/hinatas.mp4")),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,5 +120,14 @@ mod tests {
     fn bundled_video_is_a_small_mp4() {
         assert_eq!(&DEFAULT_VIDEO[4..8], b"ftyp", "padrao.mp4 nao e um MP4");
         assert!(DEFAULT_VIDEO.len() < 3_000_000, "video padrao grande demais para ir dentro do programa");
+    }
+
+    #[test]
+    fn samples_are_small_mp4_files() {
+        for (name, bytes) in BUNDLED_VIDEOS {
+            assert_eq!(&bytes[4..8], b"ftyp", "{name} nao e um MP4");
+        }
+        let total: usize = BUNDLED_VIDEOS.iter().map(|v| v.1.len()).sum();
+        assert!(total < 12_000_000, "amostras pesadas demais para o instalador");
     }
 }

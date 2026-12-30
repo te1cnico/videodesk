@@ -25,12 +25,12 @@ Não precisa de administrador. São criados atalhos no Menu Iniciar e na área d
 | Escolher vídeo / Pausar / Remover | Controles principais |
 | Som e barra de volume | O vídeo começa sem som |
 | Preencher / Mostrar inteiro / Esticar | Como o vídeo ocupa a tela |
-| Meus vídeos | Os 6 últimos usados; o × tira da lista (não apaga o arquivo) |
-| Troca automática | Escolha uma pasta e o intervalo; só conta o tempo em que o vídeo está tocando |
-| Pausar com janela maximizada / na bateria | Economiza CPU e GPU |
+| Meus vídeos | Até 100 vídeos (role com o mouse ou pelas setas); o × tira da lista (não apaga o arquivo) |
+| Troca automática | Escolha o intervalo; alterna os vídeos da pasta escolhida ou, sem pasta, os de Meus vídeos. A pausa feita por você para o relógio |
+| Pausar com janela maximizada / na bateria | Economiza CPU e GPU; a de janela maximizada vem desligada |
 | Iniciar com o Windows | Abre no login, só com o ícone. Já vem ligado na primeira execução |
 | Avisar sobre versão nova | Consulta o GitHub ao abrir e uma vez por dia (nenhum dado seu é enviado no pedido além do normal de um acesso web) |
-| Vídeo padrão | Na primeira execução toca o vídeo que vem dentro do programa (`res/padrao.mp4`) |
+| Vídeos de amostra | 6 vídeos vêm dentro do programa (pasta `res`); o `padrao.mp4` toca na primeira execução |
 | Aba Ajustes | Idioma (PT, EN, ES, FR, DE), tema preto (padrão)/escuro/claro, cor de destaque e novidades |
 | Aba Apps | Outros projetos do criador (LiguePC e Jarvis) |
 | Aba Apoiar | QR Code e chave PIX, QR Code e link do PayPal |
@@ -87,7 +87,7 @@ Configurações do Windows > Aplicativos > Aplicativos instalados > **VideoDesk*
 
 O arquivo `.github/workflows/compilar.yml` compila no Windows do próprio GitHub.
 Aba **Actions** > **Compilar VideoDesk** > o instalador fica em **Artifacts**.
-Uma tag `v1.6.1` enviada ao GitHub publica o instalador em **Releases**.
+Uma tag `v1.6.2` enviada ao GitHub publica o instalador em **Releases**.
 
 ## Estrutura
 

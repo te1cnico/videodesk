@@ -5,7 +5,7 @@ Unicode true
 
 !define NAME "VideoDesk"
 !ifndef VERSION
-  !define VERSION "1.6.1"
+  !define VERSION "1.6.2"
 !endif
 !define AUTHOR "Ezequiel Schuster"
 !define SITE "https://informatica-ezequiel.web.app"
@@ -100,6 +100,12 @@ Section "Uninstall"
   Delete "$APPDATA\VideoDesk\config.txt"
   Delete "$APPDATA\VideoDesk\diagnostico.txt"
   Delete "$APPDATA\VideoDesk\padrao.mp4"
+  Delete "$APPDATA\VideoDesk\capuz-amarelo.mp4"
+  Delete "$APPDATA\VideoDesk\capuz-branco.mp4"
+  Delete "$APPDATA\VideoDesk\luffy.mp4"
+  Delete "$APPDATA\VideoDesk\coelho-verde.mp4"
+  Delete "$APPDATA\VideoDesk\samurai.mp4"
+  Delete "$APPDATA\VideoDesk\hinatas.mp4"
   RMDir "$APPDATA\VideoDesk"
   DeleteRegKey HKCU "${UNINSTALL}"
 SectionEnd

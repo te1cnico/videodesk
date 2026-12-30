@@ -10,6 +10,8 @@ use crate::theme::{Mode, Theme, PRESETS};
 
 pub const WIDTH: i32 = 780;
 pub const HEIGHT: i32 = 560;
+/// Linhas visiveis em "Meus videos".
+pub const VISIBLE_RECENTS: usize = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Color {
@@ -85,6 +87,11 @@ pub enum Action {
     Recent(usize),
     ForgetRecent(usize),
     PickFolder,
+    /// Deixa de usar a pasta: a troca volta a usar "Meus videos".
+    ForgetFolder,
+    /// Rola a lista "Meus videos" (`true` = para cima).
+    ScrollRecents(bool),
+    OpenMotionBgs,
     Rotate(u32),
     ToggleCovered,
     ToggleBattery,
@@ -139,6 +146,8 @@ pub struct Model {
     pub fit: Option<Fit>,
     pub recents: Vec<String>,
     pub current_recent: Option<usize>,
+    /// Primeiro item visivel de "Meus videos".
+    pub scroll: usize,
     pub folder_name: String,
     pub rotate_min: u32,
     pub pause_covered: bool,
@@ -350,29 +359,55 @@ fn control(s: &mut Scene, m: &Model) {
         s.button(rect(20 + i as i32 * 142, 464, 136, 32), s.t(key), m.fit == Some(fit), Action::SetFit(fit));
     }
 
+    // Formato ideal e onde baixar mais videos
+    s.text(rect(20, 499, 232, 18), s.t(S::FitHint), 12, Color::Dim, Align::Left);
+    let more = rect(256, 498, 184, 19);
+    s.text(more, s.t(S::FitMore), 12, Color::Accent, Align::Right);
+    s.hits.push((more, Action::OpenMotionBgs));
+
     // Coluna direita: biblioteca, troca automatica e opcoes
     s.section(464, 68, 296, s.t(S::SecRecent));
     if m.recents.is_empty() {
         s.text(rect(464, 96, 296, 24), s.t(S::RecentEmpty), 13, Color::Dim, Align::Left);
     }
-    for (i, name) in m.recents.iter().take(6).enumerate() {
+    let total = m.recents.len();
+    let start = m.scroll.min(total.saturating_sub(VISIBLE_RECENTS));
+    if total > VISIBLE_RECENTS {
+        let shown = format!("{}-{} / {total}", start + 1, start + VISIBLE_RECENTS);
+        s.text(rect(616, 68, 82, 20), shown, 12, Color::Dim, Align::Right);
+        for (x, up) in [(704, true), (734, false)] {
+            let button = rect(x, 68, 26, 20);
+            s.fill(button, Color::Panel);
+            let (tip, base) = if up { (74, 82) } else { (82, 74) };
+            let color = if up && start == 0 || !up && start + VISIBLE_RECENTS >= total { Color::Line } else { Color::Accent };
+            s.line(x + 7, base, x + 13, tip, color);
+            s.line(x + 13, tip, x + 20, base + if up { 1 } else { -1 }, color);
+            s.hits.push((button, Action::ScrollRecents(up)));
+        }
+    }
+    for (i, (index, name)) in m.recents.iter().enumerate().skip(start).take(VISIBLE_RECENTS).enumerate() {
         let row = rect(464, 96 + i as i32 * 27, 266, 24);
-        let current = m.current_recent == Some(i);
+        let current = m.current_recent == Some(index);
         s.fill(row, if current { Color::AccentDark } else { Color::Panel });
         if current {
             s.fill(rect(row.left, row.top, 3, 24), Color::Accent);
         }
         s.text(rect(row.left + 10, row.top, 250, 24), name.clone(), 13, if current { Color::Accent } else { Color::Text }, Align::Left);
-        s.hits.push((row, Action::Recent(i)));
+        s.hits.push((row, Action::Recent(index)));
         let remove = rect(734, row.top, 26, 24);
         s.text(remove, "\u{d7}", 16, Color::Dim, Align::Center);
-        s.hits.push((remove, Action::ForgetRecent(i)));
+        s.hits.push((remove, Action::ForgetRecent(index)));
     }
 
     s.section(464, 262, 296, s.t(S::SecRotate));
     s.button(rect(464, 292, 130, 28), s.t(S::PickFolder), false, Action::PickFolder);
     let folder = if m.folder_name.is_empty() { s.t(S::NoFolder) } else { &m.folder_name };
-    s.text(rect(604, 292, 156, 28), folder, 13, Color::Dim, Align::Left);
+    s.text(rect(604, 292, 128, 28), folder, 13, Color::Dim, Align::Left);
+    if !m.folder_name.is_empty() {
+        let clear = rect(734, 292, 26, 28);
+        s.text(clear, "\u{d7}", 16, Color::Dim, Align::Center);
+        s.hits.push((clear, Action::ForgetFolder));
+    }
     for (i, minutes) in ROTATE_CHOICES.into_iter().enumerate() {
         let label = if minutes == 0 { s.t(S::No).to_string() } else { format!("{minutes} min") };
         s.button(rect(464 + i as i32 * 60, 328, 56, 28), &label, m.rotate_min == minutes, Action::Rotate(minutes));
@@ -426,6 +461,13 @@ fn settings(s: &mut Scene, m: &Model) {
     // Novidades do criador
     s.section(20, 384, 740, s.t(S::SetNews));
     s.toggle(20, 414, 740, s.t(S::OptNews), m.news_enabled, Action::ToggleNews);
+
+    // A dica do formato ideal tambem fica aqui.
+    s.section(20, 456, 740, s.t(S::SecFit));
+    s.text(rect(20, 486, 480, 20), s.t(S::FitHint), 13, Color::Dim, Align::Left);
+    let more = rect(520, 486, 240, 20);
+    s.text(more, s.t(S::FitMore), 13, Color::Accent, Align::Right);
+    s.hits.push((more, Action::OpenMotionBgs));
 }
 
 fn apps(s: &mut Scene, _m: &Model) {
@@ -556,14 +598,14 @@ mod tests {
     fn sample(tab: Tab) -> Model {
         Model {
             tab,
-            version: "1.6.0".into(),
+            version: "1.6.2".into(),
             has_repo: true,
             video: r"C:\v\olhos.mp4".into(),
             video_name: "olhos.mp4".into(),
             paused: Some("janela maximizada".into()),
             volume: 60,
             fit: Some(Fit::Cover),
-            recents: (1..=6).map(|i| format!("video de exemplo numero {i}.mp4")).collect(),
+            recents: (1..=11).map(|i| format!("video de exemplo numero {i}.mp4")).collect(),
             current_recent: Some(0),
             folder_name: "Animados".into(),
             rotate_min: 15,
@@ -628,6 +670,15 @@ mod tests {
         let scene = build(&sample(Tab::Control));
         let banner = scene.draws.iter().any(|d| matches!(d, Draw::Text { text, .. } if text == "LiguePC"));
         assert!(!banner);
+    }
+
+    #[test]
+    fn long_list_scrolls_and_keeps_the_real_index() {
+        let mut m = sample(Tab::Control);
+        m.scroll = 99;
+        let hits: Vec<Action> = build(&m).hits.into_iter().map(|h| h.1).collect();
+        assert!(hits.contains(&Action::Recent(10)) && !hits.contains(&Action::Recent(4)));
+        assert!(hits.contains(&Action::ScrollRecents(true)) && hits.contains(&Action::OpenMotionBgs));
     }
 
     #[test]
@@ -703,7 +754,13 @@ mod tests {
             model.lang_choice = None;
             model.theme = Theme { mode, accent };
             model.news = with_news;
-            model.recents = ["olhos.mp4", "chuva.mp4", "galaxia.gif"].map(String::from).to_vec();
+            model.recents = crate::author::BUNDLED_VIDEOS.iter().map(|v| v.0.to_string()).collect();
+            model.video_name = "samurai.mp4".into();
+            model.current_recent = Some(5);
+            model.folder_name = "videos".into();
+            model.pause_covered = false;
+            model.pause_battery = true;
+            model.muted = true;
             let scene = build(&model);
             let th = scene.theme;
             for d in scene.draws {

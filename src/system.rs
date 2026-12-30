@@ -36,14 +36,14 @@ pub fn load_config() -> Config {
     }
 }
 
-/// Grava o video que vem dentro do programa em `%APPDATA%\VideoDesk\padrao.mp4` e devolve o caminho.
+/// Grava um video que vem dentro do programa em `%APPDATA%\VideoDesk` e devolve o caminho.
 /// O Media Foundation precisa de um arquivo; refaz a copia se ela sumiu ou foi alterada.
-pub fn install_default_video() -> Option<String> {
-    let path = config_path()?.with_file_name("padrao.mp4");
-    let ok = std::fs::metadata(&path).is_ok_and(|m| m.len() == crate::author::DEFAULT_VIDEO.len() as u64);
+pub fn install_video(name: &str, bytes: &[u8]) -> Option<String> {
+    let path = config_path()?.with_file_name(name);
+    let ok = std::fs::metadata(&path).is_ok_and(|m| m.len() == bytes.len() as u64);
     if !ok {
         std::fs::create_dir_all(path.parent()?).ok()?;
-        std::fs::write(&path, crate::author::DEFAULT_VIDEO).ok()?;
+        std::fs::write(&path, bytes).ok()?;
     }
     Some(path.to_string_lossy().into_owned())
 }

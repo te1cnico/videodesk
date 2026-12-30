@@ -125,9 +125,47 @@ pub fn task_xml(user: &str, exe: &str) -> String {
     )
 }
 
-pub const MAX_RECENTS: usize = 6;
+pub const MAX_RECENTS: usize = 100;
 pub const ROTATE_CHOICES: [u32; 5] = [0, 5, 15, 30, 60];
 const MEDIA: [&str; 8] = ["mp4", "gif", "m4v", "mov", "wmv", "avi", "mkv", "webm"];
+
+/// Relogio da troca automatica. Conta o tempo real: uma pausa do sistema (janela maximizada,
+/// bateria, tela bloqueada) so adia a troca, sem congelar o relogio.
+#[derive(Default)]
+pub struct RotateClock {
+    elapsed_ms: u64,
+    last_ms: Option<u64>,
+}
+
+impl RotateClock {
+    pub fn reset(&mut self) {
+        *self = RotateClock::default();
+    }
+
+    /// Devolve `true` quando e hora de trocar. `held`: pausa pedida pela pessoa (o tempo nao anda).
+    /// `visible`: o video pode ser trocado agora.
+    pub fn tick(&mut self, now_ms: u64, minutes: u32, held: bool, visible: bool) -> bool {
+        let last = self.last_ms.replace(now_ms).unwrap_or(now_ms);
+        if minutes == 0 {
+            self.elapsed_ms = 0;
+            return false;
+        }
+        if held {
+            return false;
+        }
+        self.elapsed_ms += now_ms.saturating_sub(last);
+        visible && self.elapsed_ms >= u64::from(minutes) * 60_000
+    }
+}
+
+/// Acrescenta ao fim da lista o que ainda nao esta nela (videos que vem com o programa).
+pub fn add_missing(list: &mut Vec<String>, paths: &[String]) {
+    for path in paths {
+        if list.len() < MAX_RECENTS && !list.iter().any(|p| p.eq_ignore_ascii_case(path)) {
+            list.push(path.clone());
+        }
+    }
+}
 
 /// Por que o video esta parado.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,10 +205,18 @@ pub fn pause_reason(manual: bool, locked: bool, display_off: bool, battery: bool
     .find_map(|(on, why)| on.then_some(why))
 }
 
-/// Coloca o video no topo da lista, sem repetir e sem passar do limite.
+/// Video novo entra no topo; o que ja esta na lista fica onde esta.
 pub fn push_recent(list: &mut Vec<String>, path: &str) {
-    list.retain(|p| !p.eq_ignore_ascii_case(path));
-    list.insert(0, path.to_string());
+    if !list.iter().any(|p| p.eq_ignore_ascii_case(path)) {
+        list.insert(0, path.to_string());
+        list.truncate(MAX_RECENTS);
+    }
+}
+
+/// Poe todos os videos de uma pasta no topo da lista, na ordem deles e sem repetir.
+pub fn add_folder(list: &mut Vec<String>, files: &[String]) {
+    list.retain(|p| !files.iter().any(|f| f.eq_ignore_ascii_case(p)));
+    list.splice(0..0, files.iter().cloned());
     list.truncate(MAX_RECENTS);
 }
 
@@ -251,6 +297,8 @@ pub struct Config {
     pub news_off: bool,
     /// Ultima versao cujo cartao de novidades ja foi visto.
     pub news_seen: String,
+    /// Os videos de amostra ja entraram na lista (assim um item removido nao volta).
+    pub samples_added: bool,
     /// Primeira execucao (nao havia arquivo de configuracao). Nao e gravado.
     pub fresh: bool,
 }
@@ -261,7 +309,7 @@ impl Default for Config {
             video: String::new(),
             muted: true,
             fit: Fit::Cover,
-            pause_covered: true,
+            pause_covered: false,
             pause_battery: true,
             volume: 60,
             recents: Vec::new(),
@@ -273,6 +321,7 @@ impl Default for Config {
             theme: Theme::default(),
             news_off: false,
             news_seen: String::new(),
+            samples_added: false,
             fresh: false,
         }
     }
@@ -294,7 +343,9 @@ impl Config {
                         _ => Fit::Cover,
                     }
                 }
-                "pausar_coberto" => c.pause_covered = on,
+                // Nome novo na 1.6.2: a opcao passa a vir desligada tambem para quem atualiza.
+                "pausar_maximizada" => c.pause_covered = on,
+                "amostras" => c.samples_added = on,
                 "pausar_bateria" => c.pause_battery = on,
                 "volume" => c.volume = value.trim().parse().unwrap_or(c.volume).min(100),
                 "recente" if c.recents.len() < MAX_RECENTS => c.recents.push(value.trim().to_string()),
@@ -320,7 +371,7 @@ impl Config {
             Fit::Stretch => "esticar",
         };
         let mut text = format!(
-            "video={}\nmudo={}\najuste={}\npausar_coberto={}\npausar_bateria={}\n",
+            "video={}\nmudo={}\najuste={}\npausar_maximizada={}\npausar_bateria={}\n",
             self.video, self.muted as u8, fit, self.pause_covered as u8, self.pause_battery as u8
         );
         text += &format!(
@@ -335,6 +386,7 @@ impl Config {
             self.news_off as u8,
             self.news_seen
         );
+        text += &format!("amostras={}\n", self.samples_added as u8);
         for recent in &self.recents {
             text += &format!("recente={recent}\n");
         }
@@ -396,6 +448,7 @@ mod tests {
             theme: Theme { mode: Mode::Light, accent: 0xFF8A3D },
             news_off: true,
             news_seen: "1.6.0".into(),
+            samples_added: true,
             fresh: false,
         };
         assert_eq!(Config::parse(&c.serialize()), c);
@@ -431,10 +484,14 @@ mod tests {
     #[test]
     fn recents_move_to_top_without_duplicates() {
         let mut list = Vec::new();
-        for name in ["a", "b", "c", "d", "e", "f", "g", "B"] {
-            push_recent(&mut list, name);
+        for i in 0..MAX_RECENTS + 2 {
+            push_recent(&mut list, &format!("v{i}"));
         }
-        assert_eq!(list, ["B", "g", "f", "e", "d", "c"]);
+        assert_eq!(list.len(), MAX_RECENTS);
+        // Escolher um que ja esta na lista nao muda a ordem (a troca automatica segue por ela).
+        let before = list.clone();
+        push_recent(&mut list, "V5");
+        assert_eq!(list, before);
     }
 
     #[test]
@@ -445,6 +502,51 @@ mod tests {
         assert_eq!(next_after(&files, "outro").unwrap(), "1.mp4");
         assert_eq!(next_after(&[], "x"), None);
         assert!(is_media("a.WebM") && !is_media("a.txt") && !is_media("mp4"));
+    }
+
+    #[test]
+    fn rotation_clock_keeps_counting_while_a_window_covers_the_desktop() {
+        let mut clock = RotateClock::default();
+        assert!(!clock.tick(1_000, 5, false, true));
+        // Janela maximizada por 5 minutos: nao troca escondido...
+        assert!(!clock.tick(301_000, 5, false, false));
+        // ...mas troca assim que o video volta a aparecer.
+        assert!(clock.tick(301_500, 5, false, true));
+    }
+
+    #[test]
+    fn rotation_clock_stops_on_manual_pause_and_when_turned_off() {
+        let mut clock = RotateClock::default();
+        clock.tick(0, 5, false, true);
+        assert!(!clock.tick(600_000, 5, true, false));
+        assert!(!clock.tick(600_500, 5, false, true));
+        assert!(!clock.tick(900_000, 0, false, true));
+        assert!(!clock.tick(900_500, 5, false, true));
+        clock.reset();
+        assert!(!clock.tick(2_000_000, 5, false, true));
+    }
+
+    #[test]
+    fn maximized_window_pause_is_off_by_default_even_after_updating() {
+        assert!(!Config::default().pause_covered);
+        // A 1.6.1 gravava a opcao ligada em "pausar_coberto".
+        assert!(!Config::parse("pausar_coberto=1\n").pause_covered);
+        assert!(Config::parse("pausar_maximizada=1\n").pause_covered);
+    }
+
+    #[test]
+    fn samples_join_the_list_without_removing_or_repeating() {
+        let mut list: Vec<String> = ["meu.mp4", "A.mp4"].map(String::from).to_vec();
+        add_missing(&mut list, &["a.mp4".to_string(), "b.mp4".to_string()]);
+        assert_eq!(list, ["meu.mp4", "A.mp4", "b.mp4"]);
+        assert!(MAX_RECENTS >= 20);
+    }
+
+    #[test]
+    fn a_chosen_folder_puts_all_its_videos_on_top_of_the_list() {
+        let mut list: Vec<String> = ["padrao.mp4", "B.mp4"].map(String::from).to_vec();
+        add_folder(&mut list, &["a.mp4", "b.mp4", "c.mp4"].map(String::from));
+        assert_eq!(list, ["a.mp4", "b.mp4", "c.mp4", "padrao.mp4"]);
     }
 
     #[test]

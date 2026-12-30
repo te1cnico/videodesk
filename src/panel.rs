@@ -33,6 +33,7 @@ struct State {
     model: Model,
     scene: Scene,
     tab: Tab,
+    scroll: usize,
     copied: Option<Action>,
     focus: Option<usize>,
     dragging_volume: bool,
@@ -120,6 +121,7 @@ pub fn show(owner: HWND) {
             s.owner = owner.0 as isize;
             s.scale = scale;
             s.tab = Tab::Control;
+            s.scroll = 0;
             s.focus = None;
             s.copied = None;
             s.model = Model::default();
@@ -144,6 +146,7 @@ pub fn update(mut model: Model) {
         }
         model.tab = s.tab;
         model.copied = s.copied;
+        model.scroll = s.scroll;
         let load = (model.video != s.thumb_path).then(|| model.video.clone());
         if model == s.model && load.is_none() {
             return None;
@@ -186,6 +189,7 @@ fn rebuild() {
     let window = with(|s| {
         s.model.tab = s.tab;
         s.model.copied = s.copied;
+        s.model.scroll = s.scroll;
         s.scene = hud::build(&s.model);
         s.window
     });
@@ -337,6 +341,15 @@ fn volume_at(x: i32) -> Option<u32> {
     .flatten()
 }
 
+fn scroll_recents(up: bool) {
+    with(|s| {
+        let max = s.model.recents.len().saturating_sub(hud::VISIBLE_RECENTS);
+        s.scroll = if up { s.scroll.min(max).saturating_sub(1) } else { (s.scroll + 1).min(max) };
+        s.focus = None;
+    });
+    rebuild();
+}
+
 fn run(window: HWND, action: Action) {
     match action {
         Action::ShowTab(tab) => {
@@ -367,7 +380,12 @@ fn run(window: HWND, action: Action) {
             }
         }
         Action::Volume => {}
+        Action::ScrollRecents(up) => scroll_recents(up),
         other => {
+            // Os videos da pasta entram no topo: a lista volta ao inicio.
+            if other == Action::PickFolder {
+                with(|s| s.scroll = 0);
+            }
             let owner = with(|s| s.owner).unwrap_or(0);
             app::perform(handle(owner), other);
         }
@@ -424,6 +442,12 @@ unsafe extern "system" fn panel_proc(window: HWND, msg: u32, wparam: WPARAM, lpa
             } else if let Some(action) = hit(x, y) {
                 with(|s| s.focus = None);
                 run(window, action);
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            if with(|s| s.tab == Tab::Control && !s.model.news) == Some(true) {
+                scroll_recents(((wparam.0 >> 16) as u16 as i16) > 0);
             }
             LRESULT(0)
         }

@@ -90,6 +90,20 @@ texts! {
     FitCover => ["Preencher", "Fill", "Rellenar", "Remplir", "Füllen"],
     FitContain => ["Mostrar inteiro", "Show whole", "Mostrar entero", "Image entière", "Ganz anzeigen"],
     FitStretch => ["Esticar", "Stretch", "Estirar", "Étirer", "Strecken"],
+    FitHint => [
+        "Ideal: 16:9 (sem cortes nem bordas)",
+        "Best: 16:9 (no crop, no bars)",
+        "Ideal: 16:9 (sin cortes ni bordes)",
+        "Idéal : 16:9 (sans coupe ni bords)",
+        "Ideal: 16:9 (ohne Schnitt/Ränder)"
+    ],
+    FitMore => [
+        "Mais vídeos: motionbgs.com",
+        "More videos: motionbgs.com",
+        "Más vídeos: motionbgs.com",
+        "Vidéos : motionbgs.com",
+        "Videos: motionbgs.com"
+    ],
     SecRecent => ["MEUS VÍDEOS", "MY VIDEOS", "MIS VÍDEOS", "MES VIDÉOS", "MEINE VIDEOS"],
     RecentEmpty => [
         "Os vídeos usados aparecem aqui.",
@@ -100,7 +114,7 @@ texts! {
     ],
     SecRotate => ["TROCA AUTOMÁTICA", "AUTO ROTATION", "CAMBIO AUTOMÁTICO", "CHANGEMENT AUTO", "AUTOMATISCHER WECHSEL"],
     PickFolder => ["Escolher pasta", "Choose folder", "Elegir carpeta", "Choisir dossier", "Ordner wählen"],
-    NoFolder => ["nenhuma pasta", "no folder", "ninguna carpeta", "aucun dossier", "kein Ordner"],
+    NoFolder => ["usa Meus vídeos", "uses My videos", "usa Mis vídeos", "utilise Mes vidéos", "nutzt Meine Videos"],
     No => ["Não", "No", "No", "Non", "Aus"],
     SecOptions => ["OPÇÕES", "OPTIONS", "OPCIONES", "OPTIONS", "OPTIONEN"],
     OptCovered => [
@@ -402,13 +416,7 @@ texts! {
         "Choisissez la vidéo du bureau",
         "Video für den Desktop wählen"
     ],
-    DlgFolder => [
-        "Pasta com os vídeos da troca automática",
-        "Folder with the videos for automatic rotation",
-        "Carpeta con los vídeos del cambio automático",
-        "Dossier des vidéos du changement automatique",
-        "Ordner mit den Videos für den automatischen Wechsel"
-    ],
+    DlgFolder => ["Escolha a pasta: todos os vídeos dela vão para Meus vídeos", "Choose a folder: all its videos go to My videos", "Elige una carpeta: todos sus vídeos van a Mis vídeos", "Choisissez un dossier : toutes ses vidéos vont dans Mes vidéos", "Ordner wählen: alle Videos kommen zu Meine Videos"],
     FilterVideos => [
         "Vídeos e GIFs (mp4, gif, m4v, mov, wmv, avi, mkv, webm)",
         "Videos and GIFs (mp4, gif, m4v, mov, wmv, avi, mkv, webm)",

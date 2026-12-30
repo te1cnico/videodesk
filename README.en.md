@@ -6,7 +6,7 @@ Put an **MP4 video or a GIF** behind your desktop icons. Light, free, and availa
 
 ## [⬇ Download VideoDesk for Windows](../../releases/latest/download/VideoDesk-Setup.exe)
 
-![VideoDesk panel illustration](docs/painel.png)
+![VideoDesk panel illustration](docs/painel-1.6.2.png)
 
 *Panel illustration shown in Portuguese; fonts may vary slightly on your Windows.*
 
@@ -14,12 +14,12 @@ Put an **MP4 video or a GIF** behind your desktop icons. Light, free, and availa
 
 - Video or GIF as wallpaper, behind the icons
 - Multiple monitors: the same video on every screen
-- Fill, show whole, or stretch
+- Fill, show whole, or stretch (16:9 videos fit with no crop or black bars)
 - Optional sound with volume control (off by default)
 - List of your recent videos
 - Automatic rotation between the videos in a folder (5, 15, 30 or 60 minutes)
-- Pauses by itself for a maximized window or game, locked screen, display off, or battery
-- Comes with a sample video (animated eyes) so you can see it working the first time
+- Pauses by itself for a locked screen, display off, or battery; pausing for maximized windows is optional (off by default)
+- Comes with 6 sample videos in the list
 - Starts with Windows (checked by default the first time; you can turn it off)
 - Tells you when a new version is available
 - **Português, English, Español, Français and Deutsch**: follows your Windows language; change it in **Settings**
